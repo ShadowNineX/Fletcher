@@ -59,9 +59,13 @@ public sealed record TickBlockSyntax(BlockStatementSyntax Body, TextSpan Span) :
 }
 public sealed record BackendBlockSyntax(BackendKind Kind, ImmutableArray<MapMemberSyntax> Members, TextSpan Span) : MapMemberSyntax(Span);
 public enum BackendKind { Circuit, Script }
-public sealed record PlaceDeclarationSyntax(string Kind, PositionSyntax Position, string? Facing, bool Flipped, ImmutableArray<OptionSyntax> Options, TextSpan Span) : MapMemberSyntax(Span);
+public sealed record PlaceDeclarationSyntax(string Kind, PositionSyntax? Position, string? Facing, bool Flipped, ImmutableArray<OptionSyntax> Options, TextSpan Span) : MapMemberSyntax(Span);
 public sealed record MacroExpansionSyntax(string Name, ImmutableArray<ExpressionSyntax> Arguments, TextSpan Span) : MapMemberSyntax(Span);
+public sealed record LayoutForSyntax(string IndexName, ExpressionSyntax Count, ImmutableArray<MapMemberSyntax> Members, TextSpan Span) : MapMemberSyntax(Span);
+public sealed record LayoutIfSyntax(ExpressionSyntax Condition, ImmutableArray<MapMemberSyntax> Then, ImmutableArray<MapMemberSyntax> Else, TextSpan Span) : MapMemberSyntax(Span);
 public sealed record ScreenDeclarationSyntax(PositionSyntax Origin, PositionSyntax Size, ImmutableArray<OptionSyntax> Options, TextSpan Span) : MapMemberSyntax(Span);
+public sealed record SettingsDeclarationSyntax(ImmutableArray<OptionSyntax> Options, TextSpan Span) : MapMemberSyntax(Span);
+public sealed record CameraDeclarationSyntax(ImmutableArray<OptionSyntax> Options, TextSpan Span) : MapMemberSyntax(Span);
 public sealed record PositionSyntax(ExpressionSyntax X, ExpressionSyntax Y, TextSpan Span) : SyntaxNode(Span);
 public sealed record OptionSyntax(string Name, ExpressionSyntax Value, TextSpan Span) : SyntaxNode(Span);
 public abstract record StatementSyntax(TextSpan Span) : SyntaxNode(Span);

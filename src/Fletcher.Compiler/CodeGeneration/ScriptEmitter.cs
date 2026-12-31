@@ -18,7 +18,6 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
     private readonly HashSet<Function> directSlicedFunctions = [];
     private readonly HashSet<Function> ownedResults = [];
     private readonly HashSet<(Function Function, string Field)> ownedResultFields = [];
-    private int indent;
     private int nextTemporary;
     private bool sliced;
     private Func<TextSpan, string>? testLocation;
@@ -28,7 +27,7 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
     private void EmitRuntimeCore()
     {
         if (sliced)
-            Line("let __budget;");
+            Line("let $b;");
         Line("""
             const { imul: __imul, floor: __floor, min: __min, max: __max } = Math;
             function __index(i, size) {
@@ -50,7 +49,7 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
     private void EmitWorkStep()
     {
         if (sliced)
-            Line("if (__budget === 0) yield; --__budget;");
+            Line("if ($b === 0) yield; --$b;");
     }
 
     public string EmitController(
@@ -116,7 +115,6 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
             return text.ToString();
         }
         Line("always(() => {");
-        indent++;
         if (splitTables)
             Line("if (!__prepareTables()) return;");
         if (program.Screen is { IsSolid: true })
@@ -149,7 +147,6 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
             Line("const __t = world.getTick();");
             PublishFrame("__t", $"[{string.Join(", ", exports.Select(Name))}]", published);
         }
-        indent--;
         Line("});");
         EmitSupportCode();
         return text.ToString();
@@ -176,7 +173,6 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
     {
         var hasDirectMethods = sliced && DispatchedMethods().Any(directSlicedFunctions.Contains);
         Line("const __methods = {");
-        indent++;
         foreach (var (type, tag) in program.TypeTags.OrderBy(pair => pair.Value))
         {
             var implementations = program.Methods.TryGetValue(type, out var methods)
@@ -184,7 +180,6 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
                 : "";
             Line($"{tag}: {{ {implementations} }},");
         }
-        indent--;
         Line("};");
         // Each call site knows its argument count. The positional wrappers
         // avoid building and spreading an argument array for every dispatch.
@@ -193,23 +188,19 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
         {
             var arguments = string.Concat(Enumerable.Range(0, arity).Select(index => $", arg{index}"));
             Line($"{(sliced ? "function*" : "function")} __dispatch{arity}(receiver, method{arguments}) {{");
-            indent++;
             Line("""if (receiver === null) throw new Error("Fletcher call on an uninitialized interface");""");
             if (hasDirectMethods)
             {
                 Line("const target = __methods[receiver.t][method];");
                 // The receiver and arguments are already evaluated when this slot is checked.
                 Line("""if (typeof target === "function") {""");
-                indent++;
-                Line("if (__budget === 0) yield;");
+                Line("if ($b === 0) yield;");
                 Line($"return target(receiver.v{arguments});");
-                indent--;
                 Line("}");
                 Line($"return yield* target.generator(receiver.v{arguments});");
             }
             else
                 Line($"{(sliced ? "return yield*" : "return")} __methods[receiver.t][method](receiver.v{arguments});");
-            indent--;
             Line("}");
         }
         if (directDispatchLocals.Count > 0)
@@ -291,12 +282,11 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
             names = names.Append("__ownedArguments");
         var direct = directSlicedFunctions.Contains(function);
         Line($"function{(sliced && !direct ? "*" : "")} __f{function.Id}({string.Join(", ", names)}) {{");
-        indent++;
         EmitDirectDispatchLocals(BoundTree.Dispatches(function.Body));
         if (!sliced || !TryEmitCachedFileRead(function))
         {
             if (direct)
-                Line("--__budget;");
+                Line("--$b;");
             else
                 EmitWorkStep();
             foreach (var parameter in CopiedParameters(function))
@@ -309,7 +299,6 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
             if (function.Body is { } body)
                 EmitStatements(body);
         }
-        indent--;
         Line("}");
     }
 
@@ -325,9 +314,7 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
         {
             case BoundBlock block:
                 Line("{");
-                indent++;
                 EmitStatements(block);
-                indent--;
                 Line("}");
                 break;
             case BoundLocals { ResultSource: null, Symbols: [{ } local] } single:
@@ -362,21 +349,16 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
             }
             case BoundIf conditional:
                 Line($"if ({Expr(conditional.Condition)}) {{");
-                indent++;
                 EmitStatements(conditional.Then);
-                indent--;
                 if (conditional.Else is { } otherwise)
                 {
                     Line("} else {");
-                    indent++;
                     EmitStatement(otherwise);
-                    indent--;
                 }
                 Line("}");
                 break;
             case BoundSwitch selection:
                 Line($"switch ({Expr(selection.Selector)}) {{");
-                indent++;
                 foreach (var clause in selection.Cases)
                 {
                     foreach (var value in clause.Values)
@@ -388,13 +370,33 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
                     Line("default:");
                     EmitCaseBody(otherwiseClause);
                 }
-                indent--;
                 Line("}");
                 break;
             case BoundRange loop:
             {
                 var kind = loop.Collection.Type.Shape.Kind;
-                var collection = Temporary(kind == TypeKind.String ? $"Array.from({Expr(loop.Collection)})" : Copy(loop.Collection));
+                if (kind == TypeKind.String)
+                {
+                    // Strings are immutable, so unlike arrays they do not need a snapshot.
+                    // for...of yields Unicode code points, matching Fletcher string ranges
+                    // without allocating Array.from(source) for every loop.
+                    var stringCollection = Temporary(Expr(loop.Collection));
+                    var stringSourceIndex = loop.Index is { } stringIndexVariable ? Name(stringIndexVariable) : null;
+                    var stringControl = stringSourceIndex is null ? null : $"__t{nextTemporary++}";
+                    var stringElement = $"__t{nextTemporary++}";
+                    Line(stringControl is null ? $"for (const {stringElement} of {stringCollection}) {{" :
+                        $"let {stringControl} = 0; for (const {stringElement} of {stringCollection}) {{");
+                    EmitWorkStep();
+                    if (stringSourceIndex is not null)
+                        Line($"let {stringSourceIndex} = {stringControl}++;");
+                    if (loop.Value is { } stringValue)
+                        Line($"let {Name(stringValue)} = {stringElement};");
+                    EmitStatements(loop.Body);
+                    Line("}");
+                    break;
+                }
+
+                var collection = Temporary(Copy(loop.Collection));
                 var length = kind switch
                 {
                     TypeKind.Int => collection,
@@ -405,7 +407,6 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
                 var index = loop.Index is { } induction && !indexWrites.ContainsKey(induction)
                     ? Name(induction) : $"__t{nextTemporary++}";
                 Line($"for (let {index} = 0; {index} < {length}; {index}++) {{");
-                indent++;
                 EmitWorkStep();
                 if (sourceIndex is not null && sourceIndex != index)
                     Line($"let {sourceIndex} = {index};");
@@ -415,7 +416,6 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
                     Line($"let {Name(value)} = {element};");
                 }
                 EmitStatements(loop.Body);
-                indent--;
                 Line("}");
                 break;
             }
@@ -474,10 +474,8 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
     private void EmitCaseBody(BoundBlock body)
     {
         Line("{");
-        indent++;
         EmitStatements(body);
         Line("break;");
-        indent--;
         Line("}");
     }
 
@@ -522,6 +520,8 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
         BoundPixelIndexAt sample => $"__pixelIndexAt({Expr(sample.X)}, {Expr(sample.Y)})",
         BoundCaptureScreen capture => $"__captureScreen({Expr(capture.Previous)})",
         BoundSameFile same => $"({Expr(same.Left)} === {Expr(same.Right)})",
+        BoundHostCall { Operation: HostOperation.FocusCamera or HostOperation.ZoomCamera } camera => EmitCameraCall(camera),
+        BoundHostCall tile => EmitTileCall(tile),
         BoundUnary unary => Unary(unary),
         BoundBinary binary => Binary(binary),
         BoundConversion { InterfaceTag: int tag } conversion =>
@@ -535,6 +535,7 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
         BoundIndex index when index.Receiver.Type.Shape.Kind == TypeKind.Bytes => FileByte(Expr(index.Receiver), Expr(index.Index)),
         BoundIndex index => $"({Expr(index.Receiver)})[{IndexOffset(index.Index, index.Receiver.Type.Shape.Size)}]",
         BoundByteLength length => FileSize(Expr(length.Receiver)),
+        BoundCodePoint codePoint => $"({Expr(codePoint.Text)}.codePointAt(0) ?? -1)",
         BoundStruct structure => StructLiteral(structure, snapshot: false),
         BoundArray array => ArrayLiteral(array, snapshot: false)
     };
@@ -559,8 +560,8 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
         // The unused final argument puts the entry checkpoint after the real
         // arguments, even if a nested call consumes the last slot in the slice.
         var checkpoint = movableParameters.ContainsKey(call.Function)
-            ? $"((__budget === 0 ? (yield) : 0), {owned})"
-            : "(__budget === 0 ? (yield) : 0)";
+            ? $"(($b === 0 ? (yield) : 0), {owned})"
+            : "($b === 0 ? (yield) : 0)";
         return $"{callee}({string.Join(", ", arguments.Append(checkpoint))})";
     }
 
@@ -811,8 +812,14 @@ internal sealed partial class ScriptEmitter(IrProgram program, bool splitTables 
 
     private void Line(string line)
     {
-        if (indent > 0)
-            text.Append(' ', indent * 2);
-        text.Append(line).Append('\n');
+        var atLineStart = true;
+        foreach (var character in line)
+        {
+            if (atLineStart && character is ' ' or '\t')
+                continue;
+            text.Append(character);
+            atLineStart = character == '\n';
+        }
+        text.Append('\n');
     }
 }

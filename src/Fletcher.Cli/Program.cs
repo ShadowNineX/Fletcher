@@ -183,9 +183,13 @@ static async Task<int> Compile(FileInfo input, FileInfo? output, FileInfo? templ
         if (output is not null && result.Name is { } name)
         {
             var nativeTemplate = template is null ? null : await File.ReadAllTextAsync(template.FullName, cancellationToken);
-            var mapJson = updatingMap && nativeTemplate is not null
-                ? MapCodec.WriteUpdate(nativeTemplate, result.Tiles)
-                : MapCodec.Write(name, result.Tiles, nativeTemplate);
+            string mapJson;
+            if (updatingMap && nativeTemplate is not null)
+                mapJson = MapCodec.WriteUpdate(nativeTemplate, result.Tiles);
+            else if (result.LevelSettings is { } settings)
+                mapJson = MapCodec.Write(name, result.Tiles, nativeTemplate, settings);
+            else
+                mapJson = MapCodec.Write(name, result.Tiles, nativeTemplate);
             await WriteOutput(output.FullName, mapJson, cancellationToken, overwrite: !updatingMap);
         }
         if (explain)

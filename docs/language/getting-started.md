@@ -41,6 +41,8 @@ dotnet run --project src/Fletcher.Cli --no-build -- build artifacts/fletcher-gui
 
 In Windows, open `%APPDATA%\logic-arrows\save\maps` in File Explorer and copy `Guide-Half-Adder.json` into it. Open the Maps menu in Logic Arrows and select **Guide Half Adder**. Start the simulation and click the buttons. Give the arrows time to propagate after each click.
 
+At low simulation speeds a circuit can take several seconds to settle. Use the tick-speed slider in the lower-right corner or wait for the output lamp to finish changing. `--explain` reports route delay in game ticks.
+
 | A | B | Sum | Carry |
 |---|---|---|---|
 | Off | Off | Off | Off |

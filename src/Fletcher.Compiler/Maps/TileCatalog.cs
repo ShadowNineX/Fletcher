@@ -92,6 +92,14 @@ public static class TileCatalog
         };
     }
 
+    internal static Position? SuppressionTarget(Tile tile) => tile.Type == 3
+        ? tile.Position + Direction(tile.Rotation)
+        : null;
+
+    internal static Position? SensedCell(Tile tile) => tile.Type == 5
+        ? tile.Position + Direction((byte)((tile.Rotation + 2) & 3))
+        : null;
+
     private static Position Direction(byte rotation) => rotation switch { 0 => new(0, -1), 1 => new(1, 0), 2 => new(0, 1), 3 => new(-1, 0), _ => throw new ArgumentException("Rotation must be between 0 and 3.") };
     private static Position RightOf(Position forward, bool flip)
     {

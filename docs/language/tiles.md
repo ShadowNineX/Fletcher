@@ -2,7 +2,7 @@
 
 [Language reference](../language.md)
 
-Use `place kind at (x, y)` inside a map to fix a tile at compile-time coordinates. Add `facing up`, `facing right`, `facing down`, or `facing left` to orient a tile. For components that mirror, add `flipped` to reverse the side output. Put constant tile options in a `with { ... }` block.
+Use `place kind at (x, y)` inside a map to fix a tile at compile-time coordinates. Omitting `at` lets Fletcher choose an available position. Add `facing up`, `facing right`, `facing down`, or `facing left` to orient a tile. For components that mirror, add `flipped` to reverse the side output. Put constant tile options in a `with { ... }` block.
 
 ```fletcher
 map "Manual Circuit" {
@@ -60,3 +60,27 @@ map "XOR Tiles" {
 ```
 
 Expansion happens before routing. Use [`--emit-ir`](tooling.md#inspect-the-intermediate-representation) to see the resulting placements.
+
+## Compile-time layout control
+
+Layout macros and map bodies can use `for index := range count { ... }` and `if condition { ... } else { ... }` to repeat or select placements. The count must be a nonnegative compile-time `int`, and the condition must be a compile-time `bit`. The loop index is a compile-time `int` scoped to that body. These constructs only expand tiles; they do not emit JavaScript or run at map tick time.
+
+```fletcher
+macro Checkerboard(x int, y int, width int, height int) {
+    for row := range height {
+        for column := range width {
+            if (row + column) % 2 == 0 {
+                place arrow at (x + column, y + row) facing right
+            } else {
+                place not at (x + column, y + row) facing right
+            }
+        }
+    }
+}
+
+map "Layout control" {
+    expand Checkerboard(4, 8, 4, 3)
+}
+```
+
+Use ordinary `if` and `for` statements inside functions and tick blocks for runtime control flow instead.

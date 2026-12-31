@@ -13,7 +13,7 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
     private sealed record Structure(Dictionary<string, IValue> Fields) : IValue;
     private sealed record ArrayValue(IValue[] Items) : IValue;
     private sealed record InterfaceValue(int Tag, IValue Contained) : IValue;
-    private sealed record Returned(IValue? Value);
+    private sealed record Returned(IValue Value, int When = High);
     private readonly Dictionary<ConstantArray, ArrayValue> constantArrays = [];
 
     public int[] Lower(BoundExpression expression)
@@ -28,6 +28,8 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
         return expression switch
         {
             BoundLiteral literal => Lift(literal),
+            BoundVariable { Symbol.Kind: SymbolKind.Register } variable => throw new NativeException(
+                $"Register '{variable.Symbol.Name}' requires an explicit script binding before it can drive a native circuit."),
             BoundVariable { Symbol.IsMapValue: true } variable => new Signal(readMapValue(variable.Symbol)),
             BoundVariable variable => locals[variable.Symbol],
             BoundUnary unary => Unary(unary, Evaluate(unary.Operand, locals)),
@@ -38,12 +40,14 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
             BoundDispatch => throw new NativeException("Dynamic interface dispatch requires script."),
             BoundMember member => ((Structure)Evaluate(member.Receiver, locals)).Fields[member.Name],
             BoundIndex index => Index(index, locals),
+            BoundCodePoint codePoint => CodePoint(Evaluate(codePoint.Text, locals)),
             BoundStruct structure => new Structure(structure.Fields.ToDictionary(field => field.Key, field => Evaluate(field.Value, locals), StringComparer.Ordinal)),
             BoundArray array => new ArrayValue([.. array.Elements.Select(element => Evaluate(element, locals))]),
             BoundCurrentTick => throw new NativeException("currentTick() requires script."),
             BoundHostTimeMillis => throw new NativeException("hostTimeMillis() requires script."),
             BoundSharedBytes => throw new NativeException("sharedBytes() requires script."),
             BoundPixelIndexAt => throw new NativeException("pixelIndexAt() requires script."),
+            BoundHostCall host => throw new NativeException($"{host.Operation} requires script."),
             _ => throw new NativeException("Expression has no native lowering.")
         };
     }
@@ -59,17 +63,28 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
         return result?.Value ?? throw new NativeException("Void functions require script.");
     }
 
+    private static Literal CodePoint(IValue value)
+    {
+        if (value is not Literal { Scalar.Value: string text })
+            throw new NativeException("codePoint() requires a constant string.");
+        return new(new BoundLiteral(DataType.Int, CodePoints.FirstOrMinusOne(text)));
+    }
+
     private Returned? Execute(BoundStatement statement, Dictionary<Variable, IValue> locals)
     {
         switch (statement)
         {
             case BoundBlock block:
+            {
+                Returned? result = null;
                 foreach (var child in block.Statements)
                 {
-                    if (Execute(child, locals) is { } returned)
-                        return returned;
+                    result = ContinueAfter(result, Execute(child, locals));
+                    if (result?.When == High)
+                        break;
                 }
-                return null;
+                return result;
+            }
             case BoundLocals declaration:
             {
                 var values = EvaluateValues(declaration.Values, declaration.ResultSource, locals);
@@ -82,6 +97,11 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
             }
             case BoundAssignment assignment:
             {
+                if (assignment.Targets is [BoundVariable { Symbol.IsMapValue: false } destination])
+                {
+                    locals[destination.Symbol] = EvaluateValues(assignment.Values, assignment.ResultSource, locals)[0];
+                    return null;
+                }
                 if (assignment.Targets is [BoundIndex { Receiver: BoundVariable { Symbol.IsMapValue: false } target } index])
                 {
                     var receiver = locals[target.Symbol];
@@ -91,26 +111,62 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
                     return null;
                 }
                 var values = EvaluateValues(assignment.Values, assignment.ResultSource, locals);
+                List<(Variable Root, string[] Path)> assigned = [];
                 for (var i = 0; i < values.Length; i++)
                 {
-                    if (assignment.Targets[i] is BoundVariable variable)
-                        locals[variable.Symbol] = values[i];
-                    else if (assignment.Targets[i] is not null)
-                        throw new NativeException("This indexed or field assignment requires script.");
+                    if (assignment.Targets[i] is not { } targetExpression)
+                        continue;
+                    Stack<string> fields = [];
+                    while (targetExpression is BoundMember member)
+                    {
+                        fields.Push(member.Name);
+                        targetExpression = member.Receiver;
+                    }
+                    if (targetExpression is not BoundVariable root || root.Symbol.IsMapValue)
+                        throw new NativeException("This assignment target requires script.");
+                    var path = fields.ToArray();
+                    // Parallel assignments capture destination objects before any write.
+                    // Replacing a parent detaches later writes to its old fields.
+                    if (assigned.Any(previous => previous.Root == root.Symbol && previous.Path.Length < path.Length
+                        && path.AsSpan().StartsWith(previous.Path)))
+                        continue;
+                    locals[root.Symbol] = path.Length == 0 ? values[i] : SetField(locals[root.Symbol], path, values[i]);
+                    assigned.Add((root.Symbol, path));
                 }
                 return null;
             }
-            case BoundReturn returned:
-                return new Returned(returned.Value is { } expression ? Evaluate(expression, locals) : null);
+            case BoundReturn { Value: { } expression }:
+                return new Returned(Evaluate(expression, locals));
+            case BoundReturn:
+                throw new NativeException("Void functions require script.");
             case BoundIf conditional:
                 return ExecuteIf(conditional, locals);
             case BoundSwitch selection:
                 return ExecuteSwitch(selection, locals);
             case BoundRange loop:
                 return ExecuteRange(loop, locals);
+            case BoundEffect { Kind: EffectKind.Discard, Arguments: [BoundHostCall host] }:
+                throw new NativeException($"{host.Operation} requires script.");
             default:
                 throw new NativeException("Effectful statements require script.");
         }
+    }
+
+    private static IValue SetField(IValue receiver, ReadOnlySpan<string> path, IValue value)
+    {
+        var source = ((Structure)receiver).Fields;
+        var name = path[0];
+        return new Structure(new Dictionary<string, IValue>(source, StringComparer.Ordinal)
+        {
+            [name] = path.Length == 1 ? value : SetField(source[name], path[1..], value)
+        });
+    }
+
+    private Returned? ContinueAfter(Returned? first, Returned? later)
+    {
+        if (first is null || later is null)
+            return first ?? later;
+        return new Returned(Merge(first.When, first.Value, later.Value), graph.Or(first.When, later.When));
     }
 
     private Returned? ExecuteIf(BoundIf conditional, Dictionary<Variable, IValue> locals)
@@ -171,15 +227,15 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
     private Returned? MergeBranches(int test, Dictionary<Variable, IValue> locals, Dictionary<Variable, IValue> yes,
         Dictionary<Variable, IValue> no, Returned? yesResult, Returned? noResult)
     {
-        if (yesResult is null && noResult is null)
-        {
+        var when = graph.Select(test, yesResult?.When ?? Low, noResult?.When ?? Low);
+        if (when != High)
             foreach (var local in locals.Keys.ToArray())
-                locals[local] = Merge(test, yes[local], no[local]);
+                locals[local] = yesResult?.When == High ? no[local] : noResult?.When == High ? yes[local] : Merge(test, yes[local], no[local]);
+        if (yesResult is null && noResult is null)
             return null;
-        }
-        if (yesResult?.Value is { } a && noResult?.Value is { } b)
-            return new Returned(Merge(test, a, b));
-        throw new NativeException("Conditional early return requires script unless both branches return a value.");
+        var result = yesResult is null ? noResult!.Value : noResult is null ? yesResult.Value
+            : Merge(test, yesResult.Value, noResult.Value);
+        return new Returned(result, when);
     }
 
     private IValue[] EvaluateValues(BoundExpression[] values, BoundResultSource? source, Dictionary<Variable, IValue> locals)
@@ -215,16 +271,18 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
             Literal { Scalar.Value: int count } => Math.Max(0, count),
             _ => throw new NativeException("A native range requires a constant length.")
         };
+        Returned? result = null;
         for (var i = 0; i < length; i++)
         {
             if (loop.Index is { } index)
                 locals[index] = new Literal(new BoundLiteral(DataType.Int, i));
             if (loop.Value is { } item)
                 locals[item] = ((ArrayValue)source).Items[i];
-            if (Execute(loop.Body, locals) is { } returned)
-                return returned;
+            result = ContinueAfter(result, Execute(loop.Body, locals));
+            if (result?.When == High)
+                break;
         }
-        return null;
+        return result;
     }
 
     private IValue Merge(int test, IValue yes, IValue no)
@@ -293,7 +351,12 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
             BinaryOperator.BitwiseXor => Pair(bits, other, graph.Xor),
             BinaryOperator.Add => new Signal(Add(bits, other, Low)),
             BinaryOperator.Subtract => new Signal(Add(bits, [.. other.Select(graph.Not)], High)),
+            BinaryOperator.Multiply when binary.Type.Shape.Kind is TypeKind.Bits or TypeKind.Int => Multiply(bits, other),
             BinaryOperator.Equal or BinaryOperator.NotEqual => new Signal([Equality(bits, other, binary.Operator == BinaryOperator.Equal)]),
+            BinaryOperator.LessThan => new Signal([graph.LessThan(bits, other, binary.Left.Type.Shape.Kind == TypeKind.Int)]),
+            BinaryOperator.LessThanOrEqual => new Signal([graph.Not(graph.LessThan(other, bits, binary.Left.Type.Shape.Kind == TypeKind.Int))]),
+            BinaryOperator.GreaterThan => new Signal([graph.LessThan(other, bits, binary.Left.Type.Shape.Kind == TypeKind.Int)]),
+            BinaryOperator.GreaterThanOrEqual => new Signal([graph.Not(graph.LessThan(bits, other, binary.Left.Type.Shape.Kind == TypeKind.Int))]),
             _ => throw new NativeException($"Operator '{OperatorText.Symbol(binary.Operator)}' requires script for live values.")
         };
     }
@@ -319,6 +382,22 @@ internal sealed class NativeEvaluator(NativeGraph graph, Func<Variable, int[]> r
                 carry = graph.Or(graph.And(left[i], right[i]), graph.And(xor, carry));
         }
         return sum;
+    }
+
+    private Signal Multiply(int[] left, int[] right)
+    {
+        var sum = Enumerable.Repeat(Low, left.Length).ToArray();
+        for (var shift = 0; shift < right.Length; shift++)
+        {
+            var multiplier = right[shift];
+            if (multiplier == Low)
+                continue;
+            var partial = Enumerable.Repeat(Low, left.Length).ToArray();
+            for (var bit = 0; bit + shift < partial.Length; bit++)
+                partial[bit + shift] = multiplier == High ? left[bit] : graph.And(left[bit], multiplier);
+            sum = Add(sum, partial, Low);
+        }
+        return new Signal(sum);
     }
 
     private static IValue Convert(BoundConversion conversion, IValue value)

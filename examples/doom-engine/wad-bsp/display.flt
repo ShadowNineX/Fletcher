@@ -15,16 +15,18 @@ const DisplayGamma = 0
 const LowDetail = false
 // Enlarge each rendered pixel to a square of display tiles.
 const DisplayScale = 1
-// Use "rgb-lamps" at scale 3 for paired RGB subpixels, "rgb" at scale 2 for wall mixtures,
-// or "arrows" at scale 4 for the legacy physical lamp circuit.
+// "rgb" uses a 2×2 wall mixture. "rgb-tiles" uses a 3×3 mixture of walls or lamps.
+// "rgb-lamps" uses fixed lamp pairs. "arrows" holds four channels in flip-flops.
 const DisplayStyle = "solid"
-const DisplayUsesRgb = DisplayStyle == "rgb" || DisplayStyle == "rgb-lamps"
+const DisplayUsesRgb = DisplayStyle == "rgb" || DisplayStyle == "rgb-lamps" || DisplayStyle == "rgb-tiles"
 // Give the status bar a matte background and solid, high-contrast readouts.
 const CleanStatusBar = false
 // Start on the mounted WAD's title screen and use its campaign menu art.
 const ClassicMenu = false
 // Leave empty for automatic framing, or pass a camera scale such as "8".
 const DisplayZoom = ""
+// Shift the full-size tile display left of the editor toolbar, in world tiles.
+const DisplayCameraOffset = "0"
 // Work checkpoints per host tick. Zero uses Fletcher's default.
 const DisplaySliceWork = 0
 // Doom's view size with the status bar visible. Use 3–10 screen blocks.
@@ -37,10 +39,11 @@ const DisplayTop = -(Height * DisplayScale) / 2
 // even when a small framebuffer places its left edge close to a key.
 const previewCameraFocus = "const { x, y } = getPosition();\n" +
     "onStart(async () => {\n" +
-    "    await game.focusCamera(x - 2, -y - 2, -x + 2, y + 17);\n" +
+    "    const offset = Number('" + DisplayCameraOffset + "');\n" +
+    "    await game.focusCamera(x - 2 + offset, -y - 2, -x + 2 + offset, y + 17);\n" +
     "    const zoom = Number('" + DisplayZoom + "');\n" +
     "    if (zoom) await game.zoomCamera(zoom);\n" +
-    "    else if (['rgb', 'rgb-lamps'].includes('" + DisplayStyle + "')) await game.zoomCamera(4);\n" +
+    "    else if (['rgb', 'rgb-lamps', 'rgb-tiles'].includes('" + DisplayStyle + "')) await game.zoomCamera(4);\n" +
     "});"
 
 func prepareDisplayShade(shade walls.WadShading) walls.WadShading {

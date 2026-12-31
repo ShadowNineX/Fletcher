@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (C) 1993-1996 id Software, Inc.
 // Generated from id Software Linux Doom 1.10, commit a77dfb96cb91780ca334d0d4cfd86957558007e0.
-// Source: info.c, info.h, p_mobj.h, sounds.h, d_items.c. Run generate-actor-tables.mjs to reproduce.
+// Source: info.c, info.h, p_mobj.h, sounds.h, d_items.c. Run generate-actor-tables.ts to reproduce.
 
 package actorinfo
 

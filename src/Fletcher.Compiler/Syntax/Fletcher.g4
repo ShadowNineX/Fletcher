@@ -9,14 +9,20 @@ backendClause: backendKeyword (CIRCUIT | SCRIPT);
 backendKeyword: {CurrentToken.Text == "backend"}? IDENTIFIER;
 declaration: constDeclaration | typeDeclaration | structDeclaration | interfaceDeclaration | functionDeclaration | testDeclaration | macroDeclaration;
 macroDeclaration: macroKeyword IDENTIFIER LEFT_PAREN NEWLINE* parameters? RIGHT_PAREN LEFT_BRACE separator*
-    (placementMember (separator+ placementMember)* separator*)? RIGHT_BRACE;
+    (layoutMember (separator+ layoutMember)* separator*)? RIGHT_BRACE;
 macroKeyword: {CurrentToken.Text == "macro"}? IDENTIFIER;
 placementMember: placeDeclaration | macroExpansion;
+layoutMember: placementMember | layoutFor | layoutIf;
+layoutFor: FOR IDENTIFIER DECLARE RANGE expression layoutBody;
+layoutIf: IF expression layoutBody (ELSE layoutBody)?;
+layoutBody: LEFT_BRACE separator* (layoutMember (separator+ layoutMember)* separator*)? RIGHT_BRACE;
 macroExpansion: expandKeyword qualifiedName call;
 expandKeyword: {CurrentToken.Text == "expand"}? IDENTIFIER;
 
 mapDeclaration: MAP stringLiteral LEFT_BRACE separator* (mapMember (separator+ mapMember)* separator*)? RIGHT_BRACE;
-mapMember: inputDeclaration | outputDeclaration | wireDeclaration | registerDeclaration | tickBlock | backendBlock | placementMember | screenDeclaration;
+mapMember: inputDeclaration | outputDeclaration | wireDeclaration | registerDeclaration | tickBlock | backendBlock | layoutMember | screenDeclaration | mapOptionsDeclaration;
+mapOptionsDeclaration: mapOptionsKeyword LEFT_BRACE NEWLINE* (optionAssignment (COMMA NEWLINE* optionAssignment)* COMMA?)? NEWLINE* RIGHT_BRACE;
+mapOptionsKeyword: {CurrentToken.Text is "settings" or "camera"}? IDENTIFIER;
 inputDeclaration: INPUT IDENTIFIER typeSyntax (AT position)?
     (WITH LEFT_BRACE NEWLINE* (optionAssignment (COMMA NEWLINE* optionAssignment)* COMMA?)? NEWLINE* RIGHT_BRACE)?;
 outputDeclaration: OUTPUT IDENTIFIER typeSyntax (AT position)?
@@ -27,7 +33,7 @@ registerDeclaration: REGISTER IDENTIFIER typeSyntax ASSIGN NEWLINE* expression;
 tickBlock: HOST? TICK block;
 backendBlock: (CIRCUIT | SCRIPT) LEFT_BRACE separator* (binding (separator+ binding)* separator*)? RIGHT_BRACE;
 binding: outputDeclaration | wireDeclaration;
-placeDeclaration: PLACE IDENTIFIER AT position (FACING IDENTIFIER)? FLIPPED?
+placeDeclaration: PLACE IDENTIFIER (AT position)? (FACING IDENTIFIER)? FLIPPED?
     (WITH LEFT_BRACE NEWLINE* (optionAssignment (COMMA NEWLINE* optionAssignment)* COMMA?)? NEWLINE* RIGHT_BRACE)?;
 screenDeclaration: SCREEN AT position SIZE position
     (WITH LEFT_BRACE NEWLINE* (optionAssignment (COMMA NEWLINE* optionAssignment)* COMMA?)? NEWLINE* RIGHT_BRACE)?;

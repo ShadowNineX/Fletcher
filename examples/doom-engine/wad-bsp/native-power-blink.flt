@@ -38,22 +38,7 @@ macro PowerBlinkLane(x int, y int) {
 // Reserve x through x + 142 and y - 4 through y + 3.
 macro DoomPowerBlinkBoard(x int, y int) {
     place scriptBlock at (x, y) with { code = powerBlinkBridge }
-    expand PowerBlinkLane(x + 5, y)
-    expand PowerBlinkLane(x + 14, y)
-    expand PowerBlinkLane(x + 23, y)
-    expand PowerBlinkLane(x + 32, y)
-    expand PowerBlinkLane(x + 41, y)
-    expand PowerBlinkLane(x + 50, y)
-    expand PowerBlinkLane(x + 59, y)
-    expand PowerBlinkLane(x + 68, y)
-    expand PowerBlinkLane(x + 77, y)
-    expand PowerBlinkLane(x + 86, y)
-    expand PowerBlinkLane(x + 95, y)
-    expand PowerBlinkLane(x + 104, y)
-    expand PowerBlinkLane(x + 113, y)
-    expand PowerBlinkLane(x + 122, y)
-    expand PowerBlinkLane(x + 131, y)
-    expand PowerBlinkLane(x + 140, y)
+    for lane := range 16 { expand PowerBlinkLane(x + 5 + 9 * lane, y) }
 }
 
 // Each result travels four host ticks from its pads. Restarting the row
@@ -84,7 +69,7 @@ const powerBlinkBridge = "const {x, y} = getPosition();\n" +
     "        }\n" +
     "    }\n" +
     "    if (++row === rows + delay) {\n" +
-    "        globalState.doomPowerBlink = results;\n" +
+    "        globalState.doomPowerBlink = { tick, bytes: results };\n" +
     "        published = true;\n" +
     "    }\n" +
     "});"

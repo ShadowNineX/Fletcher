@@ -18,6 +18,7 @@ public sealed record CompilationResult(
     public IReadOnlyDictionary<string, string> SourceTexts { get; init; } = ReadOnlyDictionary<string, string>.Empty;
     public IReadOnlyList<string> ImportedFiles { get; init; } = [];
     public string? IntermediateRepresentationJson { get; init; }
+    public LevelSettings? LevelSettings { get; init; }
 }
 
 public static partial class FletcherCompiler
@@ -51,12 +52,12 @@ public static partial class FletcherCompiler
         await loader.LoadAsync();
         var result = loader.Diagnostics.Count > 0
             ? new CompilationResult(null, [], loader.Diagnostics, "")
-            : CompileUnits(fullPath, loader.Units, imports, emitIr);
+            : CompileUnits(fullPath, loader.Units, imports, emitIr, cancellationToken);
         return result with { SourceTexts = loader.Texts, ImportedFiles = [.. imports.Paths] };
     }
 
     private static CompilationResult CompileUnits(string path, IReadOnlyList<SourceUnit> units, FileImports? imports = null,
-        bool emitIr = false)
+        bool emitIr = false, CancellationToken cancellationToken = default)
     {
         (string Path, MapDeclarationSyntax Map)[] maps =
             [.. units.Where(unit => unit.Syntax.Map is not null).Select(unit => (unit.Path, unit.Syntax.Map!))];
@@ -68,7 +69,7 @@ public static partial class FletcherCompiler
             return new(null, [], diagnostics, "");
         }
 
-        var binder = new Binder(entry.Path, units, imports);
+        var binder = new Binder(entry.Path, units, imports, cancellationToken);
         var program = binder.Bind(entry.Map);
         if (binder.Diagnostics.Count > 0)
             return new(null, [], binder.Diagnostics, "");
@@ -77,7 +78,11 @@ public static partial class FletcherCompiler
         try
         {
             var (tiles, report) = new MapCompiler(program).Compile();
-            return new(program.Name, tiles, [], report) { IntermediateRepresentationJson = ir };
+            return new(program.Name, tiles, [], report)
+            {
+                IntermediateRepresentationJson = ir,
+                LevelSettings = program.LevelSettings
+            };
         }
         catch (Exception error) when (error is NativeException or RoutingException or MapLayoutException)
         {

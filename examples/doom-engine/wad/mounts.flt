@@ -5,7 +5,7 @@
 
 package wad
 
-const MaxWadFiles = 20
+import "engine"
 
 type LumpName struct {
     Low int
@@ -39,7 +39,7 @@ type ArchiveReload struct {
 }
 
 type Archives struct {
-    Sources [MaxWadFiles]WadSource
+    Sources engine.PagedSlots<WadSource>
     Count int
     Lumps int
     Failed bit
@@ -52,12 +52,12 @@ type Archives struct {
 
 func appendSource(mounts Archives, source WadSource) Archives {
     if mounts.Failed { return mounts }
-    if mounts.Count == MaxWadFiles || source.Count > 2147483647 - mounts.Lumps {
+    if mounts.Count == 2147483647 || source.Count > 2147483647 - mounts.Lumps {
         mounts.Failed = true
         return mounts
     }
     source.First = mounts.Lumps
-    mounts.Sources[mounts.Count] = source
+    mounts.Sources = mounts.Sources.With(mounts.Count, source)
     mounts.Count = mounts.Count + 1
     mounts.Lumps = mounts.Lumps + source.Count
     mounts.Revision = mounts.Revision + 1
@@ -149,7 +149,7 @@ func (mounts Archives) LumpCount() int {
 func (mounts Archives) sourceAt(index int) (WadSource, bit) {
     if mounts.Failed || index < 0 || index >= mounts.Lumps { return WadSource{}, false }
     for delta := range mounts.Count {
-        source := mounts.Sources[mounts.Count - 1 - delta]
+        source := mounts.Sources.At(mounts.Count - 1 - delta)
         if index >= source.First && index - source.First < source.Count {
             return source, true
         }
@@ -170,7 +170,7 @@ func (mounts Archives) Find(name LumpName) LumpRef {
         return mounts.LumpAt(mounts.directory.Lookup(key) - 1)
     }
     for i := range mounts.Count {
-        source := mounts.Sources[mounts.Count - 1 - i]
+        source := mounts.Sources.At(mounts.Count - 1 - i)
         if source.Directory < 0 {
             if source.SingleName.Low == key.Low && source.SingleName.High == key.High { return source.readLump(0, mounts.Revision) }
         } else {
@@ -203,7 +203,7 @@ func (mounts Archives) SnapshotIsCurrent(snapshot Archives) bit {
     if mounts.Failed || snapshot.Failed || mounts.Revision != snapshot.Revision ||
         mounts.Count != snapshot.Count || mounts.Lumps != snapshot.Lumps { return false }
     for index := range mounts.Count {
-        source, previous := mounts.Sources[index], snapshot.Sources[index]
+        source, previous := mounts.Sources.At(index), snapshot.Sources.At(index)
         if !sameFile(source.File, previous.File) || source.Directory != previous.Directory ||
             source.First != previous.First || source.Count != previous.Count || source.Reloadable != previous.Reloadable ||
             source.SingleName.Low != previous.SingleName.Low || source.SingleName.High != previous.SingleName.High { return false }
@@ -237,7 +237,7 @@ func reloadableDirectory(file bytes) bit {
 func ReloadArchive(mounts Archives, sourceIndex int, replacement bytes) ArchiveReload {
     result := ArchiveReload{Mounts: mounts}
     if mounts.Failed || sourceIndex < 0 || sourceIndex >= mounts.Count || !reloadableDirectory(replacement) { return result }
-    source := mounts.Sources[sourceIndex]
+    source := mounts.Sources.At(sourceIndex)
     if !source.Reloadable || source.Directory < 0 || DirectoryCount(replacement) != source.Count { return result }
     directory := LE32(replacement, 8)
     for local := range source.Count {
@@ -248,7 +248,7 @@ func ReloadArchive(mounts Archives, sourceIndex int, replacement bytes) ArchiveR
         if before.Low != after.Low || before.High != after.High { return result }
     }
     source.File, source.Directory = replacement, directory
-    mounts.Sources[sourceIndex] = source
+    mounts.Sources = mounts.Sources.With(sourceIndex, source)
     mounts.Revision = mounts.Revision + 1
     result.Mounts, result.Applied = mounts, true
     return result

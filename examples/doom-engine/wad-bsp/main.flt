@@ -352,6 +352,17 @@ func statusValuesChanged(before play.PlayerInventory, after play.PlayerInventory
     return false
 }
 
+// The title screen starts the physical movement, blink, lighting and random
+// tables. Gameplay waits until every collector has published its complete table.
+func doomPhysicalBoardsReady() bit {
+    return len(sharedBytes("doomKeyboardDeltas")) == 3 * 256 &&
+        len(sharedBytes("doomRandomTable")) == 256 &&
+        len(sharedBytes("doomPowerBlink")) == 16 * 256 &&
+        len(sharedBytes("doomLightRows")) == engine.LightTableBytes &&
+        len(sharedBytes("doomWindowWallRows")) == 7 * engine.PlaneLightTableOffset &&
+        len(sharedBytes("doomPairedWindowWallRows")) == 8 * engine.PlaneLightTableOffset
+}
+
 func nextStatusFace(previous play.StatusFace, inventory play.PlayerInventory, actors play.MapActors, moved play.ActorPhysics,
     attackHeld bit, randomValue int) play.StatusFace {
     otherAttacker := inventory.Attacker > 0 && inventory.Attacker != actors.PlayerActors[0]
@@ -454,97 +465,98 @@ map "Original WAD BSP View" {
     screen at (DisplayLeft, DisplayTop) size (Width, Height) with {
         style = DisplayStyle, hold = true, slice = true, sliceWork = DisplaySliceWork, scale = DisplayScale
     }
-    place scriptBlock at (DisplayLeft - 2, ControlRow + 1) with { code = previewCameraFocus }
+    place scriptBlock with { code = previewCameraFocus }
     expand DoomMapSigns()
+    expand DoomRandomBoard()
     expand DoomLightBoard(-Width / 2, ControlRow + 52)
     expand DoomPowerBlinkBoard(-550, ControlRow + 76)
     // These gates and the individual direction keys reach the controller at
     // the same depth, including when a key is pressed during a render slice.
-    input turnActivity bit at (-69, ControlRow + 20) with { keys = "A D ArrowLeft ArrowRight", buffer = true, gateReads = true }
-    input forwardActivity bit at (-9, ControlRow + 20) with { keys = "W S ArrowUp ArrowDown", buffer = true, gateReads = true }
-    input lowWeaponActivity bit at (6, ControlRow + 20) with { keys = "1234", buffer = true, gateReads = true }
-    input highWeaponActivity bit at (21, ControlRow + 20) with { keys = "5678", buffer = true, gateReads = true }
-    input automapControlsActive bit at (36, ControlRow + 20) with { keys = "MGUB", buffer = true, gateReads = true }
-    input hudControlsActive bit at (51, ControlRow + 20) with { keys = "NVJK", buffer = true, gateReads = true }
-    input forwardLetter bit at (-46, ControlRow + 2) with { key = "W", buffer = true }
-    input reverseLetter bit at (-34, ControlRow + 2) with { key = "S", buffer = true }
-    input toggleStatus bit at (-25, ControlRow + 2) with { key = "H", buffer = true }
-    input leftLetter bit at (-16, ControlRow + 2) with { key = "A", buffer = true }
-    input rightLetter bit at (0, ControlRow + 2) with { key = "D", buffer = true }
-    input strafeLeft bit at (18, ControlRow + 2) with { key = "Q", buffer = true }
-    input strafeRight bit at (32, ControlRow + 2) with { key = "E", buffer = true }
-    input useLetter bit at (49, ControlRow + 2) with { key = "F", buffer = true }
-    input fireLetter bit at (61, ControlRow + 2) with { key = "R", buffer = true }
-    input cycleWeapon bit at (-60, ControlRow + 2) with { key = "X", buffer = true }
-    input toggleAutomap bit at (-60, ControlRow + 5) with { key = "M", buffer = true }
-    input toggleMapGrid bit at (-46, ControlRow + 5) with { key = "G", buffer = true }
-    input toggleMapFollow bit at (-32, ControlRow + 5) with { key = "U", buffer = true }
-    input zoomMapIn bit at (-18, ControlRow + 5) with { key = "Z", buffer = true }
-    input zoomMapOut bit at (-4, ControlRow + 5) with { key = "C", buffer = true }
-    input toggleMapFull bit at (10, ControlRow + 5) with { key = "B", buffer = true }
-    input markAutomap bit at (24, ControlRow + 5) with { key = "N", buffer = true }
-    input clearAutomapMarks bit at (38, ControlRow + 5) with { key = "V", buffer = true }
-    input refreshHudMessage bit at (51, ControlRow + 5) with { key = "J", buffer = true }
-    input toggleHudMessages bit at (63, ControlRow + 5) with { key = "K", buffer = true }
-    input runLetter bit at (-60, ControlRow + 8) with { key = "I", buffer = true }
-    input toggleSound bit at (-46, ControlRow + 8) with { key = "O", buffer = true }
-    input togglePause bit at (-32, ControlRow + 8) with { key = "P", buffer = true }
-    input toggleCampaignMenu bit at (-18, ControlRow + 8) with { key = "T", buffer = true }
-    input quickSave bit at (-4, ControlRow + 8) with { key = "Y", buffer = true }
-    input quickLoad bit at (10, ControlRow + 8) with { key = "L", buffer = true }
-    input toggleMouse bit at (24, ControlRow + 8) with { key = "9", buffer = true }
-    input zeroKey bit at (38, ControlRow + 8) with { key = "0", buffer = true }
-    input weapon1 bit at (-56, ControlRow + 11) with { key = "1", buffer = true }
-    input weapon2 bit at (-40, ControlRow + 11) with { key = "2", buffer = true }
-    input weapon3 bit at (-24, ControlRow + 11) with { key = "3", buffer = true }
-    input weapon4 bit at (-8, ControlRow + 11) with { key = "4", buffer = true }
-    input weapon5 bit at (8, ControlRow + 11) with { key = "5", buffer = true }
-    input weapon6 bit at (24, ControlRow + 11) with { key = "6", buffer = true }
-    input weapon7 bit at (40, ControlRow + 11) with { key = "7", buffer = true }
-    input weapon8 bit at (56, ControlRow + 11) with { key = "8", buffer = true }
-    input menuEditActive bit at (-60, ControlRow + 38) with { keys = "Backspace Enter Tab Space", buffer = true, gateReads = true }
-    input menuArrowsActive bit at (-45, ControlRow + 38) with { keys = "ArrowUp ArrowDown ArrowLeft ArrowRight", buffer = true, gateReads = true }
-    input saveShortcutsActive bit at (-30, ControlRow + 38) with { keys = "F2 F3 F6 F9", buffer = true, gateReads = true }
-    input titleShortcutsActive bit at (-15, ControlRow + 38) with { keys = "F1 F10", buffer = true, gateReads = true }
-    input panelShortcutsActive bit at (90, ControlRow + 38) with { keys = "F4 F7", buffer = true, gateReads = true }
-    input settingShortcutsActive bit at (110, ControlRow + 38) with { keys = "F5 F8 F11", buffer = true, gateReads = true }
-    input menuBackspace bit at (-75, ControlRow + 33) with { key = "Backspace", buffer = true }
-    input menuEnter bit at (-63, ControlRow + 33) with { key = "Enter", buffer = true }
-    input menuTab bit at (-51, ControlRow + 33) with { key = "Tab", buffer = true }
-    input menuSpace bit at (-39, ControlRow + 33) with { key = "Space", buffer = true }
-    input menuUp bit at (-27, ControlRow + 33) with { key = "ArrowUp", buffer = true }
-    input menuDown bit at (-15, ControlRow + 33) with { key = "ArrowDown", buffer = true }
-    input menuLeft bit at (-3, ControlRow + 33) with { key = "ArrowLeft", buffer = true }
-    input menuRight bit at (9, ControlRow + 33) with { key = "ArrowRight", buffer = true }
-    input saveMenuKey bit at (21, ControlRow + 33) with { key = "F2", buffer = true }
-    input loadMenuKey bit at (33, ControlRow + 33) with { key = "F3", buffer = true }
-    input quickSaveKey bit at (45, ControlRow + 33) with { key = "F6", buffer = true }
-    input quickLoadKey bit at (57, ControlRow + 33) with { key = "F9", buffer = true }
+    input turnActivity bit with { keys = "A D ArrowLeft ArrowRight", buffer = true, gateReads = true }
+    input forwardActivity bit with { keys = "W S ArrowUp ArrowDown", buffer = true, gateReads = true }
+    input lowWeaponActivity bit with { keys = "1234", buffer = true, gateReads = true }
+    input highWeaponActivity bit with { keys = "5678", buffer = true, gateReads = true }
+    input automapControlsActive bit with { keys = "MGUB", buffer = true, gateReads = true }
+    input hudControlsActive bit with { keys = "NVJK", buffer = true, gateReads = true }
+    input forwardLetter bit with { key = "W", buffer = true }
+    input reverseLetter bit with { key = "S", buffer = true }
+    input toggleStatus bit with { key = "H", buffer = true }
+    input leftLetter bit with { key = "A", buffer = true }
+    input rightLetter bit with { key = "D", buffer = true }
+    input strafeLeft bit with { key = "Q", buffer = true }
+    input strafeRight bit with { key = "E", buffer = true }
+    input useLetter bit with { key = "F", buffer = true }
+    input fireLetter bit with { key = "R", buffer = true }
+    input cycleWeapon bit with { key = "X", buffer = true }
+    input toggleAutomap bit with { key = "M", buffer = true }
+    input toggleMapGrid bit with { key = "G", buffer = true }
+    input toggleMapFollow bit with { key = "U", buffer = true }
+    input zoomMapIn bit with { key = "Z", buffer = true }
+    input zoomMapOut bit with { key = "C", buffer = true }
+    input toggleMapFull bit with { key = "B", buffer = true }
+    input markAutomap bit with { key = "N", buffer = true }
+    input clearAutomapMarks bit with { key = "V", buffer = true }
+    input refreshHudMessage bit with { key = "J", buffer = true }
+    input toggleHudMessages bit with { key = "K", buffer = true }
+    input runLetter bit with { key = "I", buffer = true }
+    input toggleSound bit with { key = "O", buffer = true }
+    input togglePause bit with { key = "P", buffer = true }
+    input toggleCampaignMenu bit with { key = "T", buffer = true }
+    input quickSave bit with { key = "Y", buffer = true }
+    input quickLoad bit with { key = "L", buffer = true }
+    input toggleMouse bit with { key = "9", buffer = true }
+    input zeroKey bit with { key = "0", buffer = true }
+    input weapon1 bit with { key = "1", buffer = true }
+    input weapon2 bit with { key = "2", buffer = true }
+    input weapon3 bit with { key = "3", buffer = true }
+    input weapon4 bit with { key = "4", buffer = true }
+    input weapon5 bit with { key = "5", buffer = true }
+    input weapon6 bit with { key = "6", buffer = true }
+    input weapon7 bit with { key = "7", buffer = true }
+    input weapon8 bit with { key = "8", buffer = true }
+    input menuEditActive bit with { keys = "Backspace Enter Tab Space", buffer = true, gateReads = true }
+    input menuArrowsActive bit with { keys = "ArrowUp ArrowDown ArrowLeft ArrowRight", buffer = true, gateReads = true }
+    input saveShortcutsActive bit with { keys = "F2 F3 F6 F9", buffer = true, gateReads = true }
+    input titleShortcutsActive bit with { keys = "F1 F10", buffer = true, gateReads = true }
+    input panelShortcutsActive bit with { keys = "F4 F7", buffer = true, gateReads = true }
+    input settingShortcutsActive bit with { keys = "F5 F8 F11", buffer = true, gateReads = true }
+    input menuBackspace bit with { key = "Backspace", buffer = true }
+    input menuEnter bit with { key = "Enter", buffer = true }
+    input menuTab bit with { key = "Tab", buffer = true }
+    input menuSpace bit with { key = "Space", buffer = true }
+    input menuUp bit with { key = "ArrowUp", buffer = true }
+    input menuDown bit with { key = "ArrowDown", buffer = true }
+    input menuLeft bit with { key = "ArrowLeft", buffer = true }
+    input menuRight bit with { key = "ArrowRight", buffer = true }
+    input saveMenuKey bit with { key = "F2", buffer = true }
+    input loadMenuKey bit with { key = "F3", buffer = true }
+    input quickSaveKey bit with { key = "F6", buffer = true }
+    input quickLoadKey bit with { key = "F9", buffer = true }
     // Preserve the original Doom action keys and the existing map aliases.
     // Each pair is combined by a physical OR before the game command samples it.
-    input use bit at (-60, ControlRow + 45) with { keys = "F Space", buffer = true }
-    input fire bit at (-45, ControlRow + 45) with { keys = "R Ctrl", buffer = true }
-    input run bit at (-30, ControlRow + 45) with { keys = "I Shift", buffer = true, gateReads = true }
-    input controlFire bit at (-17, ControlRow + 45) with { key = "Ctrl", buffer = true }
-    input helpMenuKey bit at (-3, ControlRow + 45) with { key = "F1", buffer = true }
-    input quitMenuKey bit at (12, ControlRow + 45) with { key = "F10", buffer = true }
-    input strafeModifier bit at (27, ControlRow + 45) with { keys = "0 Alt", buffer = true, gateReads = true }
-    input altKey bit at (39, ControlRow + 45) with { key = "Alt", buffer = true }
-    input soundMenuKey bit at (90, ControlRow + 45) with { key = "F4", buffer = true }
-    input detailKey bit at (104, ControlRow + 45) with { key = "F5", buffer = true }
-    input endGameKey bit at (118, ControlRow + 45) with { key = "F7", buffer = true }
-    input messagesKey bit at (132, ControlRow + 45) with { key = "F8", buffer = true }
-    input gammaKey bit at (146, ControlRow + 45) with { key = "F11", buffer = true }
+    input use bit with { keys = "F Space", buffer = true }
+    input fire bit with { keys = "R Ctrl", buffer = true }
+    input run bit with { keys = "I Shift", buffer = true, gateReads = true }
+    input controlFire bit with { key = "Ctrl", buffer = true }
+    input helpMenuKey bit with { key = "F1", buffer = true }
+    input quitMenuKey bit with { key = "F10", buffer = true }
+    input strafeModifier bit with { keys = "0 Alt", buffer = true, gateReads = true }
+    input altKey bit with { key = "Alt", buffer = true }
+    input soundMenuKey bit with { key = "F4", buffer = true }
+    input detailKey bit with { key = "F5", buffer = true }
+    input endGameKey bit with { key = "F7", buffer = true }
+    input messagesKey bit with { key = "F8", buffer = true }
+    input gammaKey bit with { key = "F11", buffer = true }
     // Each direction merges its aliases in one physical hop. The command
     // builder cancels opposite directions after reading the buffered groups.
-    input forward bit at (-66, ControlRow + 64) with { keys = "W ArrowUp", buffer = true }
-    input reverse bit at (-51, ControlRow + 64) with { keys = "S ArrowDown", buffer = true }
-    input turnLeft bit at (-36, ControlRow + 64) with { keys = "A ArrowLeft", buffer = true }
-    input turnRight bit at (-21, ControlRow + 64) with { keys = "D ArrowRight", buffer = true }
-    input sidestepActivity bit at (39, ControlRow + 64) with { keys = "QE", buffer = true, gateReads = true }
+    input forward bit with { keys = "W ArrowUp", buffer = true }
+    input reverse bit with { keys = "S ArrowDown", buffer = true }
+    input turnLeft bit with { keys = "A ArrowLeft", buffer = true }
+    input turnRight bit with { keys = "D ArrowRight", buffer = true }
+    input sidestepActivity bit with { keys = "QE", buffer = true, gateReads = true }
     // The physical OR arrives alongside both individual action hubs. The
     // sliced controller can skip their reads when all four keys are idle.
-    input actionActivity bit at (54, ControlRow + 64) with { keys = "R Ctrl F Space", buffer = true, gateReads = true }
+    input actionActivity bit with { keys = "R Ctrl F Space", buffer = true, gateReads = true }
     expand DoomCommandPads(192, ControlRow + 76)
     input forwardAddress bits<4> at (192, ControlRow + 76) with { tap = true, tapPitch = 2 }
     input sidewaysAddress bits<7> at (292, ControlRow + 76) with { tap = true, tapPitch = 2 }
@@ -565,21 +577,7 @@ map "Original WAD BSP View" {
     place scriptSource at (16, ControlRow + 16) facing right with { code = soundtrackSource }
     place music at (17, ControlRow + 16) facing right with { octave = 4 }
     expand SoundtrackBank(18, ControlRow + 16)
-    expand SoundtrackVoice(21, ControlRow + 16)
-    expand SoundtrackVoice(26, ControlRow + 16)
-    expand SoundtrackVoice(31, ControlRow + 16)
-    expand SoundtrackVoice(36, ControlRow + 16)
-    expand SoundtrackVoice(41, ControlRow + 16)
-    expand SoundtrackVoice(46, ControlRow + 16)
-    expand SoundtrackVoice(51, ControlRow + 16)
-    expand SoundtrackVoice(56, ControlRow + 16)
-    expand SoundtrackVoice(61, ControlRow + 16)
-    expand SoundtrackVoice(66, ControlRow + 16)
-    expand SoundtrackVoice(71, ControlRow + 16)
-    expand SoundtrackVoice(76, ControlRow + 16)
-    expand SoundtrackVoice(81, ControlRow + 16)
-    expand SoundtrackVoice(86, ControlRow + 16)
-    expand SoundtrackVoice(91, ControlRow + 16)
+    for voice := range 15 { expand SoundtrackVoice(21 + 5 * voice, ControlRow + 16) }
     register cursor int = 0
     register marker int = -1
     register done bit = false
@@ -612,6 +610,12 @@ map "Original WAD BSP View" {
     register campaignSkill int = previewCombatSkill
     register newCampaignMarker int = -1
     register newCampaignSkill int = previewCombatSkill
+    register physicalWarmup bit = false
+    register physicalBoardsReadyObserved bit = false
+    // A physical table can finish after a level first renders. Retain the
+    // gate-qualified command state for its first real tic; menu/title input
+    // deliberately remains outside this latch.
+    register physicalWarmupTaps bits<13> = 0
     register campaignMenu play.CampaignMenu = play.CampaignMenu{}
     register campaignMenuInitialized bit = false
     register campaignMenuKeys bits<12> = 0
@@ -733,6 +737,30 @@ map "Original WAD BSP View" {
         next pointerX = cursorX
         next pointerY = cursorY
         startingNew := newCampaignMarker >= 0
+        physicalBoardsReady := doomPhysicalBoardsReady()
+        // Initial loading renders the title (when present) while the boards
+        // warm. Once a level is loaded, including a titleless WAD's first
+        // level, never run a playable tic on software fallback results.
+        waitingForPhysicalBoards := done && !physicalBoardsReady
+        next physicalWarmup = waitingForPhysicalBoards
+        if physicalBoardsReady && !physicalBoardsReadyObserved { log("Doom physical boards ready") }
+        next physicalBoardsReadyObserved = physicalBoardsReadyObserved || physicalBoardsReady
+        gameplayWarmup := waitingForPhysicalBoards && !attractActive && !menuWasOpen && !startingNew &&
+            !restartPending && advanceMarker < 0 && !levelExited && !gamePaused && !screenWipe.Melt.Active
+        var sampledWarmupTaps bits<13>
+        if gameplayWarmup {
+            sampledWarmupTaps[0], sampledWarmupTaps[1] = actionActivity && fire, actionActivity && use
+            sampledWarmupTaps[2], sampledWarmupTaps[3] = forwardActivity && forward, forwardActivity && reverse
+            sampledWarmupTaps[4], sampledWarmupTaps[5] = turnActivity && turnLeft, turnActivity && turnRight
+            sampledWarmupTaps[6], sampledWarmupTaps[7] = sidestepActivity && strafeLeft, sidestepActivity && strafeRight
+            sampledWarmupTaps[8], sampledWarmupTaps[9] = (forwardActivity || turnActivity || sidestepActivity) && run,
+                (forwardActivity || turnActivity || sidestepActivity) && strafeModifier
+            sampledWarmupTaps[10], sampledWarmupTaps[11], sampledWarmupTaps[12] = forwardActivity, turnActivity, sidestepActivity
+        }
+        if gameplayWarmup { next physicalWarmupTaps = physicalWarmupTaps | sampledWarmupTaps
+        } else { next physicalWarmupTaps = 0 }
+        var drainPhysicalWarmupTaps bits<13>
+        if !waitingForPhysicalBoards { drainPhysicalWarmupTaps = physicalWarmupTaps }
         levelHalted := floors.PlatformOverflow || doors.Switches.ButtonOverflow
         var menuKeys bits<12>
         menuKeys[0], menuKeys[1], menuKeys[2], menuKeys[3] = toggleCampaignMenu, forwardLetter, reverseLetter, useLetter
@@ -1334,6 +1362,12 @@ map "Original WAD BSP View" {
                 }
             }
             menuBackgroundChanged = backgroundChanged
+        } else if waitingForPhysicalBoards {
+            // Keep title/menu state and the level clock advancing without
+            // consuming a game tic. Buffered controls remain available when
+            // the new level becomes ready on a later host callback.
+            if !physicalWarmup { log("Doom physical boards warming") }
+            next startTick = startTick + 1
         } else if !done || restartPending || advanceMarker >= 0 || startingNew {
             mounts := archives
             if mounts.Count == 0 { mounts = wad.OpenArchive(Archive) }
@@ -1686,8 +1720,8 @@ map "Original WAD BSP View" {
             scrolls.Count > 0 || screenFuzzVisible || statusAvailable || mapOpen || automapActive || hudMessages.Tics > 0 ||
             hudPressed[6] || hudPressed[7] || menuStep.ToggleMessages || detailChanged || gammaChanged {
             // G_BuildTiccmd replaces the buttons with the pause special and keeps movement.
-            commandUse := actionActivity && use && !resumed
-            commandFire := actionActivity && fire && !resumed
+            commandUse := (actionActivity && use || drainPhysicalWarmupTaps[1]) && !resumed
+            commandFire := (actionActivity && fire || drainPhysicalWarmupTaps[0]) && !resumed
             if playingDemo {
                 // G_ReadDemoTiccmd replaces the local player's command.
                 buttons := recorded.Buttons
@@ -1734,12 +1768,18 @@ map "Original WAD BSP View" {
                 var command play.PlayerMoveCommand
                 held := 0
                 if playingDemo { command = recorded.Command
-                } else if ((forwardActivity || turnActivity) && !mapPanning) || sidestepActivity || dx != 0 || dy != 0 {
-                    keys := play.PlayerMoveKeys{Forward: forward && !mapPanning, Reverse: reverse && !mapPanning,
-                        TurnLeft: turnLeft && !mapPanning, TurnRight: turnRight && !mapPanning,
-                        StrafeLeft: strafeLeft, StrafeRight: strafeRight, Run: run, Strafe: strafeModifier}
-                    axes := play.PlayerMoveAxes{TurnHeld: turnActivity && !mapPanning, Turn: turnActivity && !mapPanning,
-                        Forward: forwardActivity && !mapPanning, Sidestep: sidestepActivity}
+                } else if ((forwardActivity || drainPhysicalWarmupTaps[10] || turnActivity || drainPhysicalWarmupTaps[11]) && !mapPanning) ||
+                    sidestepActivity || drainPhysicalWarmupTaps[12] || dx != 0 || dy != 0 {
+                    keys := play.PlayerMoveKeys{Forward: (forward || drainPhysicalWarmupTaps[2]) && !mapPanning,
+                        Reverse: (reverse || drainPhysicalWarmupTaps[3]) && !mapPanning,
+                        TurnLeft: (turnLeft || drainPhysicalWarmupTaps[4]) && !mapPanning,
+                        TurnRight: (turnRight || drainPhysicalWarmupTaps[5]) && !mapPanning,
+                        StrafeLeft: strafeLeft || drainPhysicalWarmupTaps[6], StrafeRight: strafeRight || drainPhysicalWarmupTaps[7],
+                        Run: run || drainPhysicalWarmupTaps[8], Strafe: strafeModifier || drainPhysicalWarmupTaps[9]}
+                    axes := play.PlayerMoveAxes{TurnHeld: (turnActivity || drainPhysicalWarmupTaps[11]) && !mapPanning,
+                        Turn: (turnActivity || drainPhysicalWarmupTaps[11]) && !mapPanning,
+                        Forward: (forwardActivity || drainPhysicalWarmupTaps[10]) && !mapPanning,
+                        Sidestep: sidestepActivity || drainPhysicalWarmupTaps[12]}
                     command, held = play.BuildPlayerMoveCommandWithTable(keys, turnHeld, dx, dy, axes, sharedBytes("doomKeyboardDeltas"))
                 }
                 next turnHeld = held

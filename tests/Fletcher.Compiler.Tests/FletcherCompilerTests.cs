@@ -153,7 +153,7 @@ public sealed class FletcherCompilerTests
             }
             map "Register types" {
                 register player Player = Player{Location: Position{Values: Initial}, Name: "player", Tint: color.Green}
-                output ready bit = player.Location.Values[0] == 7
+                script { output ready bit = player.Location.Values[0] == 7 }
                 tick { next player = player }
             }
             """;
@@ -162,6 +162,189 @@ public sealed class FletcherCompilerTests
 
         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains(result.Tiles, tile => tile.Type == 33);
+    }
+
+    [Fact]
+    public void Compile_CodePointLiteral_LowersToNativeCircuit()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "Code point circuit" {
+                input enabled bit
+                circuit { output ascii bit = enabled && codePoint("A") == 65 }
+            }
+            """);
+
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain(result.Tiles, tile => tile.Type == 33);
+    }
+
+    [Fact]
+    public void Compile_LayoutLoopsAndConditionsExpandInsideMapAndMacro()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            macro Row(x int, y int, width int) {
+                for column := range width {
+                    if column % 2 == 0 {
+                        place arrow at (x + column, y) facing right
+                    } else {
+                        place not at (x + column, y) facing right
+                    }
+                }
+            }
+            map "Layout control" {
+                if true {
+                    for row := range 2 {
+                        expand Row(10, row * 2, 3)
+                    }
+                } else {
+                    place blocker at (99, 99)
+                }
+            }
+            """);
+
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(
+            [
+                (new Position(10, 0), (byte)1), (new Position(11, 0), (byte)15), (new Position(12, 0), (byte)1),
+                (new Position(10, 2), (byte)1), (new Position(11, 2), (byte)15), (new Position(12, 2), (byte)1)
+            ],
+            result.Tiles.Where(tile => tile.Position.X is >= 10 and <= 12).Select(tile => (tile.Position, tile.Type)));
+    }
+
+    [Fact]
+    public void Compile_LayoutControlRequiresCompileTimeValues()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "Invalid layout" {
+                for row := range currentTick() { place arrow at (row, 0) }
+                if currentTick() == 0 { place arrow at (0, 1) }
+            }
+            """);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Message == "A compile-time constant is required here.");
+    }
+
+    [Fact]
+    public void Compile_EmptyNestedLayoutDoesNotExpandItsRange()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "Empty layout" {
+                for row := range 2147483647 {
+                    for column := range 2147483647 {}
+                }
+            }
+            """);
+
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Empty(result.Tiles);
+    }
+
+    [Fact]
+    public void Compile_EmptyLayoutStillChecksNestedControlExpressions()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "Invalid inner count" {
+                for row := range 3 { for column := range -1 {} }
+            }
+            """);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Message.Contains("nonnegative"));
+    }
+
+    [Fact]
+    public void Compile_LayoutRangeRejectsNegativeCountWithFixedDiagnostic()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "Negative layout" {
+                for row := range -1 { place arrow at (row, 0) }
+            }
+            """);
+
+        Assert.False(result.Success);
+        Assert.Equal("A layout range requires a nonnegative integer count.", Assert.Single(result.Diagnostics).Message);
+    }
+
+    [Fact]
+    public void Compile_FalseLayoutBranchDoesNotExpandItsRange()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "False layout" {
+                for row := range 2147483647 {
+                    if false { place arrow at (row, 0) }
+                }
+            }
+            """);
+
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Empty(result.Tiles);
+    }
+
+    [Fact]
+    public void Compile_LayoutLoopPreservesOverlapDiagnostics()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "Overlapping layout" {
+                for index := range 2147483647 { place arrow at (0, 0) }
+            }
+            """);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Message.Contains("overlap", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(result.Tiles);
+    }
+
+    [Fact]
+    public void Compile_DefaultBindingRequiresPhysicalCircuit_AndScriptBlockOptsIn()
+    {
+        var physical = FletcherCompiler.Compile("main.flt", """
+            map "Physical default" { output value bit = currentTick() == 0 }
+            """);
+        var scripted = FletcherCompiler.Compile("main.flt", """
+            map "Explicit script" { script { output value bit = currentTick() == 0 } }
+            """);
+
+        Assert.False(physical.Success);
+        Assert.Empty(physical.Tiles);
+        Assert.Contains(physical.Diagnostics, diagnostic => diagnostic.Message.Contains("requires a native circuit", StringComparison.Ordinal));
+        Assert.Contains(physical.Diagnostics, diagnostic => diagnostic.Message.Contains("script { ... }", StringComparison.Ordinal));
+        Assert.True(scripted.Success, string.Join(Environment.NewLine, scripted.Diagnostics));
+        Assert.Contains(scripted.Tiles, tile => tile.Type == 33);
+    }
+
+    [Fact]
+    public void Compile_CodePointReference_PreservesScriptBindingDependency()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "Code point dependency" {
+                script {
+                    wire text string = "A"
+                    output value bit = codePoint(text) == 65
+                }
+            }
+            """);
+
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var controller = Encoding.UTF8.GetString(Assert.Single(result.Tiles, tile => tile.Type == 33).Payload!);
+        Assert.Contains("= \"A\";", controller, StringComparison.Ordinal);
+        Assert.Contains(".codePointAt(0)", controller, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Compile_ScriptControllerOmitsGeneratedIndentation()
+    {
+        var result = FletcherCompiler.Compile("main.flt", """
+            map "Compact controller" {
+                register count int = 0
+                script { output even bit = count % 2 == 0 }
+                tick { next count = count + 1 }
+            }
+            """);
+
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var controller = Encoding.UTF8.GetString(Assert.Single(result.Tiles, tile => tile.Type == 33).Payload!);
+        Assert.DoesNotContain("\n ", controller, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -195,7 +378,7 @@ public sealed class FletcherCompilerTests
             }
             map "Register storage" {
                 register resources [1]Resource = [1]Resource{Resource{View: Sample{Value: 7}}}
-                output ready bit = len(resources[0].File) == 0 && resources[0].View.Read() == 7
+                script { output ready bit = len(resources[0].File) == 0 && resources[0].View.Read() == 7 }
             }
             """;
 

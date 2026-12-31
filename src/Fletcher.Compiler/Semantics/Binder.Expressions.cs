@@ -74,7 +74,16 @@ internal sealed partial class Binder
 
     private BoundExpression BindInteger(IntegerLiteralExpressionSyntax syntax)
     {
-        var text = syntax.Text.Replace("_", "", StringComparison.Ordinal);
+        if (!TryParseIntegerLiteral(syntax.Text, out var value))
+            return BadExpression(syntax, "Integer literal is outside the supported 32-bit range.");
+        if (value <= int.MaxValue)
+            return new BoundLiteral(DataType.Int, (int)value, IsUntyped: true);
+        return new BoundLiteral(BitVector(32), value, IsUntyped: true);
+    }
+
+    private static bool TryParseIntegerLiteral(string text, out uint value)
+    {
+        text = text.Replace("_", "", StringComparison.Ordinal);
         var radix = 10;
         if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
             radix = 16;
@@ -84,14 +93,13 @@ internal sealed partial class Binder
             text = text[2..];
         try
         {
-            var value = Convert.ToUInt32(text, radix);
-            if (value <= int.MaxValue)
-                return new BoundLiteral(DataType.Int, (int)value, IsUntyped: true);
-            return new BoundLiteral(BitVector(32), value, IsUntyped: true);
+            value = Convert.ToUInt32(text, radix);
+            return true;
         }
         catch (Exception exception) when (exception is FormatException or OverflowException)
         {
-            return BadExpression(syntax, "Integer literal is outside the supported 32-bit range.");
+            value = 0;
+            return false;
         }
     }
 
@@ -238,14 +246,17 @@ internal sealed partial class Binder
                 return BindConversion(target, arguments, syntax);
             }
             if (!functionDeclarations.TryGetValue(key, out var declaration))
-                return name.Name switch
+                return BindCameraCall(name.Name, explicitTypes.Length != 0, arguments, syntax)
+                    ?? BindTileCall(name.Name, explicitTypes.Length != 0, arguments, syntax)
+                    ?? (name.Name switch
                 {
                     "readFile" when explicitTypes.Length == 0 => BindFileImport(syntax, arguments),
                     "readFileIfPresent" when explicitTypes.Length == 0 => BindFileImport(syntax, arguments, optional: true),
                     "sharedBytes" when explicitTypes.Length == 0 => BindSharedBytes(syntax, arguments),
                     "len" when explicitTypes.Length == 0 => BindByteLength(syntax, arguments),
+                    "codePoint" when explicitTypes.Length == 0 => BindCodePoint(syntax, arguments),
                     _ => BadExpression(syntax, $"Unknown function '{name.Name}'.")
-                };
+                });
             var typeArguments = InferArguments(declaration, explicitTypes, arguments, syntax);
             if (typeArguments is null || Specialize(declaration, typeArguments, null) is not { } function)
                 return ErrorValue;
@@ -303,6 +314,15 @@ internal sealed partial class Binder
         if (arguments is not [var bytes] || bytes.Type.Shape.Kind != TypeKind.Bytes)
             return BadExpression(syntax, "len() requires one bytes value.");
         return bytes is BoundLiteral { Value: ImportedFile file } ? new BoundLiteral(DataType.Int, file.Data.Length) : new BoundByteLength(bytes);
+    }
+
+    private BoundExpression BindCodePoint(CallExpressionSyntax syntax, BoundExpression[] arguments)
+    {
+        if (arguments is not [var text] || text.Type.Shape.Kind != TypeKind.String)
+            return BadExpression(syntax, "codePoint() requires one string value.");
+        if (text is BoundLiteral { Value: string value })
+            return new BoundLiteral(DataType.Int, CodePoints.FirstOrMinusOne(value));
+        return new BoundCodePoint(text);
     }
 
     private BoundCall BindInvocation(Function function, BoundExpression? receiver, BoundExpression[] arguments, CallExpressionSyntax syntax) =>

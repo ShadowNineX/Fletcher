@@ -86,7 +86,6 @@ internal sealed partial class ScriptEmitter
             EmitHostStep(hostBindings, callbackRegisters, sharesRegisters);
         }
         Line("function* __tick() {");
-        indent++;
         EmitDirectDispatchLocals(BoundTree.Dispatches(program.Tick)
             .Concat(logicalBindings.SelectMany(binding => BoundTree.Dispatches(binding.Value))));
         Line("__logicalTick = state.fletcherLogicalTick ?? 0;");
@@ -143,26 +142,21 @@ internal sealed partial class ScriptEmitter
         if (published is not null)
             Line($"state.fletcherPublished = {published};");
         Line("for (const args of __logs) log(...args);");
-        indent--;
         Line("}");
         Line("always(() => {");
-        indent++;
         if (splitTables)
             Line("if (!__prepareTables()) return;");
         Line("const __hostTick = world.getTick();");
         Line("if (__hostTick !== __lastHostTick + 1) {");
-        indent++;
         Line("__flight = null;");
         foreach (var (symbol, _) in buffered)
             Line($"__pending[{symbol.Id}] = false;");
-        indent--;
         Line("}");
         Line("__lastHostTick = __hostTick;");
         var grouped = keyGroups.SelectMany(group => group.Keys).ToHashSet();
         foreach (var group in keyGroups)
         {
             Line($"if (__read({group.Hub.X}, {group.Hub.Y})) {{");
-            indent++;
             if (group.CombinedKey is { } combined)
             {
                 grouped.Add(combined);
@@ -170,7 +164,6 @@ internal sealed partial class ScriptEmitter
             }
             foreach (var symbol in group.Keys)
                 SampleKey(symbol, samples[symbol]);
-            indent--;
             Line("}");
         }
         foreach (var (symbol, positions) in buffered)
@@ -184,33 +177,27 @@ internal sealed partial class ScriptEmitter
             Line("__hostRegisters = __readRegisters();");
             Line("__registersChanged = false;");
             Line("try {");
-            indent++;
         }
-        Line($"__budget = {sliceBudget};");
+        Line($"$b = {sliceBudget};");
         Line("if (__flight === null) __flight = __tick();");
         Line("try { if (__flight.next().done) __flight = null; } catch (error) { __flight = null; throw error; }");
         if (HasHostWork)
         {
             Line("const __savedTick = __logicalTick;");
             Line("__logicalTick = __hostTick;");
-            Line("__budget = Infinity;");
+            Line("$b = Infinity;");
             Line("try {");
-            indent++;
             if (hostBindings.Length > 0)
                 Line("__hostPublished = __hostStep().next().value;");
             else
                 Line("__hostStep().next();");
-            indent--;
             Line("} finally { __logicalTick = __savedTick; }");
         }
         if (sharesRegisters)
         {
-            indent--;
             Line("} finally {");
-            indent++;
             // Keep any completed logical commit if the host step throws.
             Line("if (__registersChanged) __storeRegisters(__hostRegisters);");
-            indent--;
             Line("}");
         }
         if (exports.Count > 0 || published is not null || hostBindings.Length > 0)
@@ -221,7 +208,6 @@ internal sealed partial class ScriptEmitter
                 shared = shared is null ? "__hostPublished" : "{ ...state.fletcherPublished, ...__hostPublished }";
             PublishFrame("__hostTick", values, shared);
         }
-        indent--;
         Line("});");
 
         void SampleKey(Variable symbol, Position[] positions) =>
@@ -232,7 +218,6 @@ internal sealed partial class ScriptEmitter
     {
         var reads = BoundTree.References(program.HostTick).Concat(bindings.SelectMany(binding => BoundTree.References(binding.Value))).ToHashSet();
         Line("function* __hostStep() {");
-        indent++;
         EmitDirectDispatchLocals(BoundTree.Dispatches(program.HostTick)
             .Concat(bindings.SelectMany(binding => BoundTree.Dispatches(binding.Value))));
         Line("const __p = [];");
@@ -255,7 +240,6 @@ internal sealed partial class ScriptEmitter
         Line("for (const args of __logs) log(...args);");
         if (PublishedFrame(bindings) is { } published)
             Line($"return {published};");
-        indent--;
         Line("}");
     }
 }

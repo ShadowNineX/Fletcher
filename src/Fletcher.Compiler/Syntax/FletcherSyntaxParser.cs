@@ -97,7 +97,7 @@ public static class FletcherSyntaxParser
                 ResultType(function.resultType()), Block(function.block()), Span(function)),
             TestDeclarationContext test => new TestDeclarationSyntax(String(test.stringLiteral()), Block(test.block()), Span(test)),
             MacroDeclarationContext macro => new MacroDeclarationSyntax(macro.IDENTIFIER().GetText(), Parameters(macro.parameters()),
-                [.. macro.placementMember().Select(Placement)], Span(macro)),
+                [.. macro.layoutMember().Select(Layout)], Span(macro)),
             _ => throw Unexpected(context)
         };
 
@@ -125,15 +125,29 @@ public static class FletcherSyntaxParser
             TickBlockContext tick => new TickBlockSyntax(Block(tick.block()), Span(tick)) { OnHost = tick.HOST() is not null },
             BackendBlockContext backend => new BackendBlockSyntax(backend.CIRCUIT() is not null ? BackendKind.Circuit : BackendKind.Script,
                 [.. backend.binding().Select(Binding)], Span(backend)),
-            PlacementMemberContext placement => Placement(placement),
+            LayoutMemberContext layout => Layout(layout),
             ScreenDeclarationContext screen => new ScreenDeclarationSyntax(Position(screen.position(0))!, Position(screen.position(1))!,
                 Options(screen.optionAssignment()), Span(screen)),
+            MapOptionsDeclarationContext camera when camera.mapOptionsKeyword().GetText() == "camera" =>
+                new CameraDeclarationSyntax(Options(camera.optionAssignment()), Span(camera)),
+            MapOptionsDeclarationContext settings => new SettingsDeclarationSyntax(Options(settings.optionAssignment()), Span(settings)),
+            _ => throw Unexpected(context)
+        };
+
+        private static MapMemberSyntax Layout(LayoutMemberContext context) => context.GetChild(0) switch
+        {
+            PlacementMemberContext placement => Placement(placement),
+            LayoutForContext loop => new LayoutForSyntax(loop.IDENTIFIER().GetText(), Expression(loop.expression()),
+                [.. loop.layoutBody().layoutMember().Select(Layout)], Span(loop)),
+            LayoutIfContext conditional => new LayoutIfSyntax(Expression(conditional.expression()),
+                [.. conditional.layoutBody(0).layoutMember().Select(Layout)],
+                conditional.layoutBody().Length == 1 ? [] : [.. conditional.layoutBody(1).layoutMember().Select(Layout)], Span(conditional)),
             _ => throw Unexpected(context)
         };
 
         private static MapMemberSyntax Placement(PlacementMemberContext context) => context.GetChild(0) switch
         {
-            PlaceDeclarationContext place => new PlaceDeclarationSyntax(place.IDENTIFIER(0).GetText(), Position(place.position())!,
+            PlaceDeclarationContext place => new PlaceDeclarationSyntax(place.IDENTIFIER(0).GetText(), Position(place.position()),
                 place.IDENTIFIER(1)?.GetText(), place.FLIPPED() is not null,
                 Options(place.optionAssignment()), Span(place)),
             MacroExpansionContext macro => new MacroExpansionSyntax(macro.qualifiedName().GetText(), Arguments(macro.call()), Span(macro)),

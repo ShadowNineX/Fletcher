@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-only
+package main
+
+import "play"
+
+// One transition of Doom's fast or slow strobe, for a sector lit at 96/160.
+// The low six output bits are the next countdown. Bit 6 is the bright phase.
+func strobe(count bits<6>, bright bit, slow bit) bits<7> {
+    light := play.SectorLight{Kind: play.SectorLightStrobe, Count: int(count),
+        Level: 96, Min: 96, Max: 160, Bright: play.StrobeBright, Dark: play.StrobeFastDark}
+    if bright { light.Level = light.Max }
+    if slow { light.Dark = play.StrobeSlowDark }
+    nextLight := play.TickSectorLight(light, play.RandomState{}).Light
+    result := bits<7>(nextLight.Count) & 63
+    result[6] = nextLight.Level == light.Max
+    return result
+}
+
+map "Doom Sector Strobe" {
+    input count bits<6>
+    input bright bit
+    input slow bit
+    output transition bits<7> = strobe(count, bright, slow)
+}

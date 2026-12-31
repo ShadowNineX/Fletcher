@@ -55,7 +55,7 @@ internal sealed class Function(int id, string name, Variable[] parameters, DataT
     public BoundBlock? Body { get; set; }
 }
 
-internal enum Backend { Auto, Circuit, Script }
+internal enum Backend { Circuit, Script }
 
 internal sealed record Binding(Variable Symbol, BoundExpression Value, Backend Backend, bool Published = false, bool HostPublished = false);
 internal sealed record KeyboardGroup(ImmutableArray<ushort> KeyIds, bool Exclusive, bool GateReads);
@@ -65,7 +65,8 @@ internal sealed record Port(Variable Symbol, Position? Anchor, ushort? Key = nul
 internal sealed record Register(Variable Symbol, BoundExpression Initial);
 internal readonly record struct RgbLampPair(Position First, byte Facing, Position Second, byte Opposite, ushort Signal);
 internal sealed record Screen(Tile Background, int Width, int Height, ushort Foreground, bool Hold = false, bool Slice = false,
-    int Scale = 1, bool ArrowDisplay = false, int SliceWork = 0, bool RgbDisplay = false, bool RgbLamps = false)
+    int Scale = 1, bool ArrowDisplay = false, int SliceWork = 0, bool RgbDisplay = false, bool RgbLamps = false,
+    bool RgbTiles = false)
 {
     public const int ArrowDisplayScale = 4;
     public const int RgbDisplayScale = 2;
@@ -79,7 +80,7 @@ internal sealed record Screen(Tile Background, int Width, int Height, ushort For
         new(new Position(0, 1), 2, new Position(0, 2), 0, (ushort)TileColor.Blue),
         new(new Position(1, 2), 1, new Position(2, 2), 3, (ushort)TileColor.Green),
     ];
-    public bool UsesRgbPalette => RgbDisplay || RgbLamps;
+    public bool UsesRgbPalette => RgbDisplay || RgbLamps || RgbTiles;
     public bool IsSolid => Background.Type == 25;
     public bool IsSliced => IsSolid && Slice;
     public int PixelCount => Width * Height;
@@ -98,10 +99,15 @@ internal sealed record IrProgram(
     IReadOnlyDictionary<DataType, Dictionary<string, Function>> Methods,
     IReadOnlyDictionary<DataType, int> TypeTags)
 {
+    public IReadOnlyList<Tile> UnanchoredTiles { get; init; } = [];
     public IReadOnlyList<Function> Functions { get; init; } = [];
     public BoundTest[] Tests { get; init; } = [];
     public BoundBlock? HostTick { get; init; }
+    public LevelSettings? LevelSettings { get; init; }
+    public StartupCamera? StartupCamera { get; init; }
 }
+
+internal sealed record StartupCamera(int Left, int Top, int Right, int Bottom, int? Zoom);
 
 internal sealed record BoundTest(string Name, TextSpan Span, BoundBlock Body);
 
@@ -118,6 +124,7 @@ internal sealed record BoundDispatch(DataType ResultType, string Method, BoundEx
 internal sealed record BoundMember(DataType MemberType, BoundExpression Receiver, string Name) : BoundExpression(MemberType);
 internal sealed record BoundIndex(DataType ElementType, BoundExpression Receiver, BoundExpression Index) : BoundExpression(ElementType);
 internal sealed record BoundByteLength(BoundExpression Receiver) : BoundExpression(DataType.Int);
+internal sealed record BoundCodePoint(BoundExpression Text) : BoundExpression(DataType.Int);
 internal sealed record BoundSharedBytes(string Key) : BoundExpression(DataType.Bytes);
 internal sealed record BoundStruct(DataType StructType, IReadOnlyDictionary<string, BoundExpression> Fields) : BoundExpression(StructType);
 internal sealed record BoundArray(DataType ArrayType, BoundExpression[] Elements) : BoundExpression(ArrayType);
@@ -127,6 +134,8 @@ internal sealed record BoundMousePosition(bool Horizontal) : BoundExpression(Dat
 internal sealed record BoundPixelIndexAt(BoundExpression X, BoundExpression Y) : BoundExpression(DataType.Int);
 internal sealed record BoundCaptureScreen(BoundExpression Previous) : BoundExpression(DataType.String);
 internal sealed record BoundSameFile(BoundExpression Left, BoundExpression Right) : BoundExpression(DataType.Bit);
+internal enum HostOperation { FocusCamera, ZoomCamera, GetTile, SetTile, RemoveTile, GetSignal, SetSignal }
+internal sealed record BoundHostCall(HostOperation Operation, DataType ResultType, BoundExpression[] Arguments) : BoundExpression(ResultType);
 
 internal closed record BoundStatement;
 internal sealed record BoundBlock(BoundStatement[] Statements) : BoundStatement;
@@ -285,9 +294,11 @@ internal static class BoundTree
         BoundMember member => [member.Receiver],
         BoundIndex index => [index.Receiver, index.Index],
         BoundByteLength length => [length.Receiver],
+        BoundCodePoint codePoint => [codePoint.Text],
         BoundPixelIndexAt sample => [sample.X, sample.Y],
         BoundCaptureScreen capture => [capture.Previous],
         BoundSameFile same => [same.Left, same.Right],
+        BoundHostCall host => host.Arguments,
         BoundStruct structure => structure.Fields.Values,
         BoundArray array => array.Elements,
         BoundLiteral or BoundVariable or BoundCurrentTick or BoundHostTimeMillis or BoundMousePosition or BoundSharedBytes => []

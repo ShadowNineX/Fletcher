@@ -6,7 +6,7 @@ const Archive = readFile("LEVEL.WAD")
 
 map "Original WAD Wireframe" {
     screen at (-80, -56) size (Width, Height) with { style = "solid", hold = true }
-    place scriptBlock at (-81, 58) with { code = "onStart(() => game.focusCamera(-85, -61, 85, 61));" }
+    place scriptBlock with { code = "onStart(() => game.focusCamera(-85, -61, 85, 61));" }
     register cursor int = 0
     register marker int = -1
     register done bit = false

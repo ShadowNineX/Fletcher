@@ -43,6 +43,8 @@ dotnet run --project src/Fletcher.Cli --no-build -- build artifacts/fletcher-gui
 
 Publish an ordinary array of integers from 0 through 255 in a hand-written Script Block using `globalState[key]`. In Fletcher, call `sharedBytes("key")` with a compile-time key. The call returns an empty sequence while the key is absent, then snapshots the first published array for the controller session.
 
+For deterministic handoff between Script Blocks, publish `{ tick: world.getTick(), bytes: [...] }` instead. The `tick` must be an integer host tick and `bytes` follows the same 0 through 255 validation as an ordinary array. Fletcher keeps returning empty bytes during that tick and snapshots the value on the following host tick, independent of callback order. This uses the real host tick even in sliced maps.
+
 ## How file data fits in a map
 
 The compiler can fold constant lengths and byte reads. Runtime data occupies automatically placed Script Blocks. Fletcher packs and lazily decodes imported data when packing saves space. The final map must fit the [Logic Arrows Level payload limits](../logic-arrows.md#map-files).

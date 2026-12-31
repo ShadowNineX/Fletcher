@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+package main
+
+// The optional physical ROM uses the supplied WAD's constant Archive bytes.
+// The bridge drives and samples the fixed bank geometry; this macro owns only
+// the physical cells, so the builder does not generate one source line per ROM
+// bit.
+const NativeColormapBanks = 64
+const NativeColormapDataBits = 8
+const NativeColormapColumns = NativeColormapDataBits + 1
+const NativeColormapLeft = -2100
+const NativeColormapTop = -350
+const NativeColormapBankStride = 2 * NativeColormapColumns + 4
+
+macro DoomNativeColormapRow(bankX int, firstByte int, endOffset int, row int) {
+    place blueLSplitter at (bankX - 1,
+        NativeColormapTop + 2 * row) facing down flipped
+    for bit := range NativeColormapColumns {
+        if bit == NativeColormapDataBits {
+            place blueLSplitter at (bankX + 2 * bit,
+                NativeColormapTop + 2 * row) facing right flipped
+        } else {
+            if firstByte + row < endOffset {
+                if int(Archive[firstByte + row]) & (1 << bit) != 0 {
+                    place blueLSplitter at (bankX + 2 * bit,
+                        NativeColormapTop + 2 * row) facing right flipped
+                } else { place blueArrow at (bankX + 2 * bit,
+                    NativeColormapTop + 2 * row) facing right }
+            } else { place blueArrow at (bankX + 2 * bit,
+                NativeColormapTop + 2 * row) facing right }
+        }
+        if row > 0 { place blueArrow at (bankX + 2 * bit,
+            NativeColormapTop + 2 * row - 1) facing up }
+    }
+}
+
+macro DoomNativeColormapBank(bankX int, rowCount int, firstByte int, endOffset int) {
+    place arrow at (bankX - 2, NativeColormapTop) facing right
+    for row := range rowCount { expand DoomNativeColormapRow(bankX, firstByte, endOffset, row) }
+    for bit := range NativeColormapColumns {
+        for step := range NativeColormapDataBits - bit {
+            place blueArrow at (bankX + 2 * bit,
+                NativeColormapTop - 1 - 2 * step) facing up
+        }
+        place arrow at (bankX + 2 * bit,
+            NativeColormapTop - 1 - 2 * (NativeColormapDataBits - bit)) facing up
+    }
+}
+
+macro DoomNativeColormap(offset int, byteCount int, bridge string) {
+    for bank := range NativeColormapBanks {
+        expand DoomNativeColormapBank(NativeColormapLeft + bank * NativeColormapBankStride,
+            (byteCount + NativeColormapBanks - 1) / NativeColormapBanks,
+            offset + bank * ((byteCount + NativeColormapBanks - 1) / NativeColormapBanks), offset + byteCount)
+    }
+    expand DoomSignFive(NativeColormapLeft, NativeColormapTop - 22, [5]string{"C", "O", "L", "O", "R"})
+    expand DoomSignLetter(NativeColormapLeft + 5, NativeColormapTop - 22, "M")
+    expand DoomSignLetter(NativeColormapLeft + 6, NativeColormapTop - 22, "A")
+    expand DoomSignLetter(NativeColormapLeft + 7, NativeColormapTop - 22, "P")
+    expand DoomSignFive(NativeColormapLeft + (NativeColormapBanks - 1) * NativeColormapBankStride,
+        NativeColormapTop - 22, [5]string{"C", "O", "L", "O", "R"})
+    expand DoomSignLetter(NativeColormapLeft + (NativeColormapBanks - 1) * NativeColormapBankStride + 5, NativeColormapTop - 22, "M")
+    expand DoomSignLetter(NativeColormapLeft + (NativeColormapBanks - 1) * NativeColormapBankStride + 6, NativeColormapTop - 22, "A")
+    expand DoomSignLetter(NativeColormapLeft + (NativeColormapBanks - 1) * NativeColormapBankStride + 7, NativeColormapTop - 22, "P")
+    place scriptBlock with { code = bridge }
+}

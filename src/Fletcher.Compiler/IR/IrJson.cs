@@ -76,13 +76,16 @@ internal static class IrJson
                 ports,
                 bindings,
                 registers,
-                manualTiles = program.ManualTiles.Select(DescribeTile).ToArray(),
+                manualTiles = program.ManualTiles.Select(DescribeTile)
+                    .Concat(program.UnanchoredTiles.Select(tile => DescribeTile(tile, null))).ToArray(),
                 screen = program.Screen is { } screen ? new
                 {
                     background = DescribeTile(screen.Background), screen.Width, screen.Height,
                     screen.Foreground, screen.Hold, screen.Slice, screen.Scale, screen.ArrowDisplay, screen.SliceWork, screen.RgbDisplay,
-                    screen.RgbLamps
+                    screen.RgbLamps, screen.RgbTiles
                 } : null,
+                program.LevelSettings,
+                program.StartupCamera,
                 tick,
                 hostTick,
                 methods,
@@ -100,9 +103,11 @@ internal static class IrJson
             body = Statement(function.Body)
         };
 
-        private static object DescribeTile(Tile tile) => new
+        private static object DescribeTile(Tile tile) => DescribeTile(tile, tile.Position);
+
+        private static object DescribeTile(Tile tile, Position? position) => new
         {
-            tile.Position, tile.Type, tile.Rotation, tile.Flip, tile.Extra,
+            Position = position, tile.Type, tile.Rotation, tile.Flip, tile.Extra,
             payload = tile.Payload is { } bytes ? Fingerprint(bytes) : null
         };
 
@@ -219,6 +224,7 @@ internal static class IrJson
                     op = "index", type, receiver = Expression(index.Receiver), index = Expression(index.Index)
                 },
                 BoundByteLength length => new { op = "byteLength", type, receiver = Expression(length.Receiver) },
+                BoundCodePoint codePoint => new { op = "codePoint", type, text = Expression(codePoint.Text) },
                 BoundSharedBytes shared => new { op = "sharedBytes", type, shared.Key },
                 BoundStruct structure => new
                 {
@@ -231,6 +237,7 @@ internal static class IrJson
                 BoundMousePosition mouse => new { op = "mousePosition", type, mouse.Horizontal },
                 BoundPixelIndexAt pixel => new { op = "pixelIndexAt", type, x = Expression(pixel.X), y = Expression(pixel.Y) },
                 BoundCaptureScreen capture => new { op = "captureScreen", type, previous = Expression(capture.Previous) },
+                BoundHostCall host => new { op = "hostCall", type, host.Operation, arguments = Array.ConvertAll(host.Arguments, Expression) },
                 BoundSameFile same => new { op = "sameFile", type, left = Expression(same.Left), right = Expression(same.Right) }
             };
         }

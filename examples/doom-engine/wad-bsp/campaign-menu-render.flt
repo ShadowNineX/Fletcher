@@ -77,6 +77,7 @@ func campaignGlyph(character string) bits<16> {
     case "7": return 9383
     case "8": return 31727
     case "9": return 31215
+    case "%": return 21157
     case "_": return 28672
     case "?": return 8359
     case ".": return 8192

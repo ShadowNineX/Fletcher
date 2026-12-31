@@ -39,11 +39,15 @@ func ClearRandom() RandomState { return RandomState{} }
 // P_Random drives gameplay. Its separate index preserves demo synchronization.
 func PRandom(state RandomState) RandomStep {
     state.GameplayIndex = (state.GameplayIndex + 1) & 255
+    table := sharedBytes("doomRandomTable")
+    if len(table) == 256 { return RandomStep{State: state, Value: bits<8>(table[state.GameplayIndex])} }
     return RandomStep{State: state, Value: RandomTable[state.GameplayIndex]}
 }
 
 // M_Random serves menu and non-gameplay callers.
 func MRandom(state RandomState) RandomStep {
     state.MenuIndex = (state.MenuIndex + 1) & 255
+    table := sharedBytes("doomRandomTable")
+    if len(table) == 256 { return RandomStep{State: state, Value: bits<8>(table[state.MenuIndex])} }
     return RandomStep{State: state, Value: RandomTable[state.MenuIndex]}
 }

@@ -9,7 +9,6 @@ import "play"
 import "wad"
 import "walls"
 
-const finaleMaxTextBytes = 4096
 const finaleStories = [10]bytes{
     readFileIfPresent("E1TEXT.txt"), readFileIfPresent("E2TEXT.txt"),
     readFileIfPresent("E3TEXT.txt"), readFileIfPresent("E4TEXT.txt"),
@@ -80,12 +79,10 @@ func finaleStoryText(mounts wad.Archives, route play.CampaignRoute) wad.LumpRef 
 
 func finaleTextLength(lump wad.LumpRef) int {
     if !lump.Valid { return 0 }
-    length := lump.Size
-    if length > finaleMaxTextBytes { length = finaleMaxTextBytes }
-    for index := range length {
+    for index := range lump.Size {
         if lump.File[lump.Offset + index] == 0 { return index }
     }
-    return length
+    return lump.Size
 }
 
 func finaleGlyph(mounts wad.Archives, letter int) IntermissionPatch {

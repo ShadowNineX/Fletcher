@@ -39,7 +39,7 @@ func (scene Scene) DrawSubsector(index int, coverage engine.ColumnCoverage) engi
 
 map "Original BSP Walls" {
     screen at (-48, -36) size (Width, Height) with { style = "solid", hold = true }
-    place scriptBlock at (-51, 41) with { code = "onStart(() => game.focusCamera(-53, -42, 52, 45));" }
+    place scriptBlock with { code = "onStart(() => game.focusCamera(-53, -42, 52, 45));" }
     input closeWall bit at (0, 39)
     register drawn bit = false
     register closed bit = false

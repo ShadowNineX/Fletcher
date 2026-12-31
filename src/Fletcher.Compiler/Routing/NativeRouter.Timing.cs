@@ -10,41 +10,71 @@ internal static partial class NativeRouter
         IReadOnlyList<Bus> buses,
         IEnumerable<int> drivenSignals)
     {
-        Dictionary<int, int> latencies = drivenSignals.ToDictionary(signal => signal, _ => 0);
+        Dictionary<int, int> latencies = [];
+        foreach (int signal in drivenSignals)
+            latencies.Add(signal, 0);
         Dictionary<Consumer, int> padding = [];
         Dictionary<Consumer, IReadOnlySet<int>> shortenings = [];
-        Dictionary<int, Bus> busBySignal = buses.ToDictionary(bus => bus.Signal);
-
-        foreach (int gateId in gates.Select(gate => gate.Id))
+        Dictionary<int, int> busIndexBySignal = [with(buses.Count)];
+        Dictionary<int, Bus> busByRow = [with(buses.Count)];
+        Dictionary<int, List<Consumer>> consumersByGate = [];
+        Dictionary<OutputTimingGroup, List<Consumer>> outputsByGroup = [];
+        List<(OutputTimingGroup Group, List<Consumer> Outputs)> outputGroups = [];
+        for (int index = 0; index < buses.Count; index++)
         {
-            List<Consumer> inputs = [.. buses.SelectMany(bus => bus.Consumers)
-                .Where(consumer => consumer.GateId == gateId)];
+            Bus bus = buses[index];
+            busIndexBySignal.Add(bus.Signal, index);
+            busByRow.Add(bus.Start.Y, bus);
+            foreach (Consumer consumer in bus.Consumers)
+            {
+                if (consumer.GateId is int gateId)
+                {
+                    if (!consumersByGate.TryGetValue(gateId, out var inputs))
+                        consumersByGate.Add(gateId, inputs = []);
+                    inputs.Add(consumer);
+                    continue;
+                }
+
+                var group = new OutputTimingGroup(consumer.TimingGroup);
+                if (!outputsByGroup.TryGetValue(group, out var outputs))
+                {
+                    outputsByGroup.Add(group, outputs = []);
+                    outputGroups.Add((group, outputs));
+                }
+                outputs.Add(consumer);
+            }
+        }
+
+        foreach (Gate gate in gates)
+        {
+            int gateId = gate.Id;
+            if (!consumersByGate.TryGetValue(gateId, out var inputs))
+            {
+                latencies[gateId] = 1;
+                continue;
+            }
+
             List<(Consumer Consumer, int Arrival, IReadOnlySet<int> ShorteningRows)> arrivals = [];
             foreach (Consumer input in inputs)
             {
-                Bus bus = busBySignal[input.Signal];
-                IReadOnlySet<int> rows = FindShorteningRows(bus, input, buses, input.FinalRotation == Right ? 1 : 0);
+                int busIndex = busIndexBySignal[input.Signal];
+                Bus bus = buses[busIndex];
+                IReadOnlySet<int> rows = FindShorteningRows(bus, input, busByRow, input.FinalRotation == Right ? 1 : 0);
                 if (input.FinalRotation == Right && rows.Count == 0)
                 {
                     throw new RoutingException($"Gate {gateId} does not have room to synchronize its west input.");
                 }
 
-                int baseHops = CountBaseHops(bus, input, buses, rows.Count);
+                int baseHops = CountBaseHops(buses, busIndex, input, rows.Count);
                 arrivals.Add((input, latencies[input.Signal] + baseHops, rows));
-            }
-
-            if (arrivals.Count == 0)
-            {
-                latencies[gateId] = 1;
-                continue;
             }
 
             if (arrivals.Count == 2 && (arrivals[0].Arrival - arrivals[1].Arrival) % 2 != 0)
             {
                 int longerIndex = arrivals[0].Arrival > arrivals[1].Arrival ? 0 : 1;
                 (Consumer consumer, int arrival, IReadOnlySet<int> rows) = arrivals[longerIndex];
-                Bus bus = busBySignal[consumer.Signal];
-                IReadOnlySet<int> shortenedRows = FindShorteningRows(bus, consumer, buses, rows.Count + 1);
+                Bus bus = buses[busIndexBySignal[consumer.Signal]];
+                IReadOnlySet<int> shortenedRows = FindShorteningRows(bus, consumer, busByRow, rows.Count + 1);
                 if (shortenedRows.Count <= rows.Count)
                 {
                     throw new RoutingException($"Gate {gateId} has no physical hop available to balance its input phase.");
@@ -53,7 +83,9 @@ internal static partial class NativeRouter
                 arrivals[longerIndex] = (consumer, arrival - 1, shortenedRows);
             }
 
-            int targetArrival = arrivals.Max(arrival => arrival.Arrival);
+            int targetArrival = int.MinValue;
+            foreach (var arrival in arrivals)
+                targetArrival = Math.Max(targetArrival, arrival.Arrival);
             foreach ((Consumer consumer, int arrival, IReadOnlySet<int> rows) in arrivals)
             {
                 int neededPadding = targetArrival - arrival;
@@ -69,12 +101,9 @@ internal static partial class NativeRouter
             latencies[gateId] = targetArrival + 1;
         }
 
-        foreach (IGrouping<int?, Consumer> group in buses.SelectMany(bus => bus.Consumers)
-            .Where(consumer => consumer.GateId is null)
-            .GroupBy(consumer => consumer.TimingGroup))
+        foreach (var (group, outputs) in outputGroups)
         {
-            List<Consumer> outputs = [.. group];
-            if (group.Key is null)
+            if (group.Id is null)
             {
                 foreach (Consumer output in outputs)
                 {
@@ -91,10 +120,11 @@ internal static partial class NativeRouter
                 Dictionary<Consumer, IReadOnlySet<int>> rows = [];
                 foreach (Consumer output in outputs)
                 {
-                    Bus bus = busBySignal[output.Signal];
-                    int rawArrival = latencies[output.Signal] + CountBaseHops(bus, output, buses, 0);
+                    int busIndex = busIndexBySignal[output.Signal];
+                    Bus bus = buses[busIndex];
+                    int rawArrival = latencies[output.Signal] + CountBaseHops(buses, busIndex, output, 0);
                     int requiredShortening = rawArrival % 2 == parity ? 0 : 1;
-                    IReadOnlySet<int> outputRows = FindShorteningRows(bus, output, buses, requiredShortening);
+                    IReadOnlySet<int> outputRows = FindShorteningRows(bus, output, busByRow, requiredShortening);
                     if (outputRows.Count != requiredShortening)
                     {
                         continue tryParity;
@@ -103,11 +133,13 @@ internal static partial class NativeRouter
                     rows.Add(output, outputRows);
                 }
 
-                int target = outputs.Max(output =>
+                int target = int.MinValue;
+                foreach (Consumer output in outputs)
                 {
-                    Bus bus = busBySignal[output.Signal];
-                    return latencies[output.Signal] + CountBaseHops(bus, output, buses, rows[output].Count);
-                });
+                    int arrival = latencies[output.Signal] +
+                        CountBaseHops(buses, busIndexBySignal[output.Signal], output, rows[output].Count);
+                    target = Math.Max(target, arrival);
+                }
                 if (best is null || target < best.Value.TargetArrival)
                 {
                     best = (target, rows);
@@ -116,13 +148,13 @@ internal static partial class NativeRouter
 
             if (best is null)
             {
-                throw new RoutingException($"Timing group {group.Key} cannot be phase-aligned.");
+                throw new RoutingException($"Timing group {group.Id} cannot be phase-aligned.");
             }
 
             foreach (Consumer output in outputs)
             {
-                Bus bus = busBySignal[output.Signal];
-                int arrival = latencies[output.Signal] + CountBaseHops(bus, output, buses, best.Value.Rows[output].Count);
+                int arrival = latencies[output.Signal] +
+                    CountBaseHops(buses, busIndexBySignal[output.Signal], output, best.Value.Rows[output].Count);
                 padding[output] = best.Value.TargetArrival - arrival;
                 shortenings[output] = best.Value.Rows[output];
             }
@@ -131,25 +163,38 @@ internal static partial class NativeRouter
         return new TimingPlan(latencies, padding, shortenings);
     }
 
-    private static int CountBaseHops(Bus bus, Consumer consumer, IReadOnlyList<Bus> buses, int shorteningCount)
+    private readonly record struct OutputTimingGroup(int? Id);
+
+    private static int CountBaseHops(IReadOnlyList<Bus> buses, int busIndex, Consumer consumer, int shorteningCount)
     {
-        int crossings = buses.Count(other =>
-            other.Signal != bus.Signal &&
-            other.Start.Y > bus.Start.Y &&
-            other.Start.Y <= consumer.Target.Y &&
-            consumer.Target.X >= other.Start.X &&
-            consumer.Target.X <= other.Consumers.Max(otherConsumer => otherConsumer.Target.X) + 1);
+        Bus bus = buses[busIndex];
+        int crossings = 0;
+        // BuildBuses sorts by row and ValidateBusSpacing has ruled out rows shared by multiple buses.
+        for (int index = busIndex + 1; index < buses.Count; index++)
+        {
+            Bus other = buses[index];
+            if (other.Start.Y > consumer.Target.Y)
+                break;
+
+            if (CoversX(other, consumer.Target.X))
+                crossings++;
+        }
+
         return consumer.Target.X - bus.Start.X + 1 + (consumer.Target.Y - bus.Start.Y) - crossings - shorteningCount;
     }
 
-    private static IReadOnlySet<int> FindShorteningRows(Bus bus, Consumer consumer, IReadOnlyList<Bus> buses, int required)
+    private static IReadOnlySet<int> FindShorteningRows(
+        Bus bus, Consumer consumer, IReadOnlyDictionary<int, Bus> busByRow, int required)
     {
+        if (required == 0)
+            return FrozenSet<int>.Empty;
+
         HashSet<int> rows = [];
         var y = consumer.Target.Y - 2;
         while (y > bus.Start.Y + 1 && rows.Count < required)
         {
             var nextY = y - 1;
-            if (!HasBarrierAt(consumer.Target.X, y, buses) && !HasBarrierAt(consumer.Target.X, y + 1, buses))
+            if (!HasBarrierAt(consumer.Target.X, y, busByRow) && !HasBarrierAt(consumer.Target.X, y + 1, busByRow))
             {
                 rows.Add(y);
                 nextY--;
@@ -160,8 +205,8 @@ internal static partial class NativeRouter
         return rows;
     }
 
-    private static bool HasBarrierAt(int x, int y, IEnumerable<Bus> buses) => buses.Any(bus =>
-        bus.Start.Y == y &&
-        x >= bus.Start.X &&
-        x <= bus.Consumers.Max(consumer => consumer.Target.X) + 1);
+    private static bool HasBarrierAt(int x, int y, IReadOnlyDictionary<int, Bus> busByRow) =>
+        busByRow.TryGetValue(y, out Bus? bus) && CoversX(bus, x);
+
+    private static bool CoversX(Bus bus, int x) => x >= bus.Start.X && x <= bus.EndX + 1;
 }

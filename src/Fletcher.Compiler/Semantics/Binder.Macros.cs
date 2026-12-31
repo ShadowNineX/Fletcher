@@ -20,10 +20,62 @@ internal sealed partial class Binder
 
     private void BindPlacement(MapMemberSyntax member, Scope scope, List<Tile> tiles)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (member is PlaceDeclarationSyntax placement)
         {
             if (BindTile(placement, scope) is { } tile)
                 tiles.Add(tile);
+            return;
+        }
+
+        if (member is LayoutForSyntax loop)
+        {
+            var count = RequireConstant(BindAs(loop.Count, scope, noTypeArguments, DataType.Int), loop.Count);
+            if (count?.Value is not int length)
+                return;
+            if (length < 0)
+            {
+                Error(loop.Count, "A layout range requires a nonnegative integer count.");
+                return;
+            }
+
+            // Empty layouts remain empty regardless of their repeat count.
+            // This avoids spending host time walking enormous nested loops.
+            if (loop.IndexName != "_" && IsEmptyLayout(loop.Members))
+                return;
+
+            for (var index = 0; index < length; index++)
+            {
+                var locals = new Scope(scope);
+                var variable = NewVariable(loop.IndexName, DataType.Int, SymbolKind.Constant);
+                if (!Declare(locals, variable, loop))
+                    return;
+                localConstants.Add(variable, new BoundLiteral(DataType.Int, index));
+                try
+                {
+                    var diagnosticsBefore = diagnostics.Count;
+                    foreach (var nested in loop.Members)
+                    {
+                        BindPlacement(nested, locals, tiles);
+                        if (diagnostics.Count > diagnosticsBefore)
+                            return;
+                    }
+                }
+                finally
+                {
+                    localConstants.Remove(variable);
+                }
+            }
+            return;
+        }
+
+        if (member is LayoutIfSyntax conditional)
+        {
+            var condition = RequireConstant(BindAs(conditional.Condition, scope, noTypeArguments, DataType.Bit), conditional.Condition);
+            if (condition?.Value is not bool value)
+                return;
+            foreach (var nested in value ? conditional.Then : conditional.Else)
+                BindPlacement(nested, scope, tiles);
             return;
         }
 
@@ -64,8 +116,13 @@ internal sealed partial class Binder
                     return;
                 localConstants.Add(symbol, value with { IsUntyped = false });
             }
+            var diagnosticsBefore = diagnostics.Count;
             foreach (var nested in macro.Members)
+            {
                 BindPlacement(nested, parameters, tiles);
+                if (diagnostics.Count > diagnosticsBefore)
+                    return;
+            }
         }
         finally
         {
@@ -73,5 +130,25 @@ internal sealed partial class Binder
                 localConstants.Remove(symbol);
             activeMacros.Remove(macro);
         }
+    }
+
+    // Elide only bodies whose control expressions need no name or type checking.
+    private static bool IsEmptyLayout(IEnumerable<MapMemberSyntax> members)
+    {
+        foreach (var member in members)
+        {
+            var empty = member switch
+            {
+                LayoutForSyntax { Count: IntegerLiteralExpressionSyntax count } loop
+                    when TryParseIntegerLiteral(count.Text, out var length) && length <= int.MaxValue =>
+                        length == 0 || loop.IndexName != "_" && IsEmptyLayout(loop.Members),
+                LayoutIfSyntax { Condition: BooleanLiteralExpressionSyntax condition } choice =>
+                    IsEmptyLayout(condition.Value ? choice.Then : choice.Else),
+                _ => false
+            };
+            if (!empty)
+                return false;
+        }
+        return true;
     }
 }

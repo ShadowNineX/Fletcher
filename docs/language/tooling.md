@@ -86,7 +86,9 @@ The example logs `5` each tick. The translator accepts self-contained routines w
 
 ## Compiler development
 
-The projects target .NET 11 and use C# 15. Build the full solution with `dotnet build Fletcher.slnx`. Run `node tests/smoke.mjs` to check the CLI and generated maps. The optional `--lab` flag also checks an installed Component Lab.
+The projects target .NET 11 and use C# 15. Build the full solution with `dotnet build Fletcher.slnx`. Run the xUnit v3 compiler tests with `dotnet test --solution Fletcher.slnx`.
+
+Run the TypeScript integration scripts with Bun. After a Debug build, `bun tests/smoke.ts` checks the CLI and generated maps. Its optional `--lab` flag also checks an installed Component Lab.
 
 The build generates parser code using ANTLR. If ANTLR cannot locate its JAR, pass `-p:FletcherAntlrJar="C:\path\to\antlr4-4.13.1-complete.jar"` to `dotnet build`. Keep Java on `PATH`. Solution builds enforce collection expression rules from [the editor configuration](../../.editorconfig).
 

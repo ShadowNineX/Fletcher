@@ -4,6 +4,34 @@
 
 A `map "Name" { ... }` block describes one Logic Arrows Level. It may contain ports, wires, registers, a screen, a logical tick, a host tick, and manual placements. Compile-time coordinates use `(x, y)` in game tiles. The [target guide](../logic-arrows.md#layout) explains how they constrain routing.
 
+## Level settings
+
+Use a `settings` block to author the game's Level options. Values must be compile-time `bit` expressions. Each map can declare one block.
+
+```fletcher
+map "Signal demo" {
+    settings { show_progress = true, all_arrows = false, predict_signals = true }
+    place source at (0, 0)
+}
+```
+
+New Levels default to `show_progress = false`, `all_arrows = true`, and `predict_signals = false`. When building with `--template`, Fletcher applies the settings you specify and retains the template's other settings. `--update-from` replaces only the tiles and retains the existing Level settings.
+
+## Startup camera
+
+A map can frame its view once when the game starts. Set all four bounds as compile-time `int` expressions. The optional `zoom` takes effect after the framing completes.
+
+Omit `zoom` to let the game fit the requested bounds. A fixed zoom uses the game's scale and can make a small board hard to see even when its bounds are correct.
+
+```fletcher
+map "Signal demo" {
+    camera { left = -10, top = -6, right = 10, bottom = 6, zoom = 4 }
+    place source at (0, 0)
+}
+```
+
+Use [the camera calls](builtins.md#camera-and-live-tiles) to change the view during a game tick.
+
 ## Inputs
 
 Use `input name bit` for one signal or `input name bits<N>` for a bus. Ordinary inputs generate buttons with holding tiles. A bus reads from top to bottom, starting with its least significant lane. Use `at (x, y)` to anchor the first lane. The default vertical lane pitch is eight tiles.
@@ -13,12 +41,16 @@ Use `input name bit` for one signal or `input name bits<N>` for a bus. Ordinary 
 | `key = "W"` | Creates a Key tile for a `bit` port. With Key mode enabled, the game sends a pulse for that key. |
 | `tap = true` | Samples a tile already placed at a fixed anchor. For a bus, place one tile per lane. |
 | `tapPitch = 2` | Changes lane spacing for a vector tap. |
-| `keys = "WASD"` | Places a physical group of two to four distinct keys around the anchor of a `bit` port. |
+| `keys = "WASD"` | Places a physical group of two to four distinct keys around a `bit` port. |
 | `combine = "xor"` | Uses XOR for exactly two keys in a group. The default `"or"` uses a Blue Arrow as the collector. |
 | `buffer = true` | On a sliced screen, keeps a positive pulse on an individual key, group, or one-bit tap until the next logical tick samples it. Multiple pulses share one sample. |
 | `gateReads = true` | Uses a buffered OR group sampled by the script tick to skip matching reads while its physical collector is idle. |
 
-Use one input source per port. A group needs a fixed anchor and uses either `keys` with compact letter or digit names such as `"AD"`, or space-separated names such as `"R Ctrl"`. Group signals arrive on the same host tick as individual key signals. Sliced tick interruptions clear pending pulses.
+Use one input source per port. A group uses either `keys` with compact letter or digit names such as `"AD"`, or space-separated names such as `"R Ctrl"`. Add `at (x, y)` to fix its collector; otherwise Fletcher places its full key-and-collector footprint in a clear area. Group signals arrive on the same host tick as individual key signals. Sliced tick interruptions clear pending pulses.
+
+A script can sample delays, pulse generators, and transmitters directly. For a physical route, place a detector with its back to the tile and tap the detector. This reads the tile's active state without extending a transmitter's path or relying on a delay or pulse generator's outgoing color.
+
+A manually placed button or Key tile sends its pulse to the next tile before the script samples signals. For a script or a mixed circuit that reads the pulse, tap the receiving arrow or use an ordinary input port with its generated holding tile. A native-only circuit can tap the button or Key tile directly.
 
 Key names include `A`–`Z`, top-row `0`–`9`, `F1`–`F12`, `Space`, `Enter`, `Tab`, `Shift`, `Ctrl`, `Alt`, `Backspace`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, and `ArrowRight`.
 
@@ -28,7 +60,7 @@ Key names include `A`–`Z`, top-row `0`–`9`, `F1`–`F12`, `Space`, `Enter`, 
 
 | Output option | What it does |
 |---|---|
-| `color = "red"` | Sets the lamp color. The default is green. |
+| `color = "red"` | Sets the active lamp color. Use red, blue, yellow, green, orange, or purple. The default is green. |
 | `bright = false` | Sets lamp brightness. The default is true. |
 | `pitch = 2` | Changes a vector output's horizontal spacing. The default is eight tiles. |
 | `forward = "down"` | Uses forwarding lamps at a fixed output position. Directions are `up`, `right`, `down`, and `left`. |
@@ -39,7 +71,7 @@ Horizontal forwarding for a multi-lane bus needs at least two tiles of pitch. A 
 
 | Form | Behavior |
 |---|---|
-| Ordinary `wire` or `output` | Asks Fletcher to try physical lowering and routing, with script fallback when available. |
+| Ordinary `wire` or `output` | Builds a physical circuit. Compilation fails if the expression or its layout cannot be realized with arrows. |
 | `circuit { ... }` | Requires physical logic for each enclosed wire or output. A failure yields a lowering or routing diagnostic. |
 | `script { ... }` | Runs the enclosed wire and output expressions in generated JavaScript. |
 | `backend circuit` | Uses physical logic by default in the file and requires native lowering for functions declared there and their callers. |
@@ -47,7 +79,7 @@ Horizontal forwarding for a multi-lane bus needs at least two tiles of pitch. A 
 
 A file backend directive goes after imports. An explicit backend block can choose how to emit its bindings. Functions marked native by their file still require circuit lowering. To use the result of such a function in a tick, call it in a circuit wire and sample that wire from the tick.
 
-Native bindings produce `bit` or `bits<N>` signals. They can lower live Boolean logic, bitwise operators, addition and subtraction, equality, and constant shifts. Native functions can use local values, arrays, structs, compile-time-sized ranges, supported branches, and indices proven to fit. For a conditional driven by a live signal, assign a result in the branches or return a value from both. A single indexed assignment to a local array or bit vector can emit gates. Dynamic interface dispatch, screen operations, and live multiplication or division require scripts. Use `--explain` to see which bindings used arrows and where fallback occurred.
+Native bindings produce `bit` or `bits<N>` signals. They can lower live Boolean logic, bitwise operators, addition and subtraction, equality, ordering comparisons, constant shifts, and low-width products. Ordering is unsigned for `bits<N>` and signed two's-complement for `int`. A `bits<N>` product keeps its low `N` bits; supported native `int` intermediates use the low 32 bits of two's-complement multiplication. Native functions can use local values, arrays, structs, compile-time-sized ranges, branches, and indices proven to fit. A live condition can return early from a function, including inside a switch or a fixed-length loop. Native functions can update local struct fields and assign several fields simultaneously. A single indexed assignment to a local array or bit vector can emit gates. Dynamic interface dispatch, screen operations, and live division or remainder require scripts. Use `--explain` to see each binding's backend and the travel time of its physical signals.
 
 The [getting-started mixed map](getting-started.md#connect-arrows-scripts-and-manual-tiles) uses a native wire as a script input, then feeds a script wire into a physical circuit. Read [target timing](../logic-arrows.md#ticks-and-backend-boundaries) when you need to account for propagation and callback order.
 

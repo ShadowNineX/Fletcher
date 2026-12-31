@@ -10,6 +10,36 @@ package play
 
 const MeltMaxColumns = 320
 
+// ColorWipeScanline is one indexed framebuffer scanline after Doom's
+// wipe_doColorXForm update. Complete is the routine's return value for this
+// scanline: it remains false on the tic that reaches the destination.
+type ColorWipeScanline struct {
+    Values [MeltMaxColumns]bits<8>
+    Complete bit
+}
+
+// wipe_doColorXForm reports completion on the first call that finds every
+// pixel at its target. A whole frame is complete when every row is complete.
+func ColorTransformScanline(source [MeltMaxColumns]bits<8>, target [MeltMaxColumns]bits<8>, width int, ticks int) ColorWipeScanline {
+    line := ColorWipeScanline{Values: source, Complete: true}
+    if width <= 0 { return line }
+    limit := width
+    if limit > MeltMaxColumns { limit = MeltMaxColumns }
+    for column := range limit {
+        current, end := int(source[column]), int(target[column])
+        delta := end - current
+        if delta != 0 {
+            line.Complete = false
+            if ticks > 0 {
+                if delta > ticks { delta = ticks }
+                if delta < -ticks { delta = -ticks }
+                line.Values[column] = bits<8>(current + delta)
+            }
+        }
+    }
+    return line
+}
+
 type MeltState struct {
     Active bit
     Width int

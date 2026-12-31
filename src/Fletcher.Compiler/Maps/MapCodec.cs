@@ -16,6 +16,7 @@ public static class MapCodec
     internal const int MaximumChunks = ushort.MaxValue;
     internal const int MaximumLevelBytes = 16 * 1024 * 1024;
     private const int MaximumPreviewBytes = 1024 * 1024;
+    private const int MaximumPreviewChunks = 20;
 
     internal static (int X, int Y) Chunk(Position position) => (position.X >> 4, position.Y >> 4);
 
@@ -117,7 +118,9 @@ public static class MapCodec
         return Base64.EncodeToString(envelope.GetBuffer().AsSpan(0, (int)envelope.Length));
     }
 
-    public static IReadOnlyList<Tile> Decode(string encoded)
+    public static IReadOnlyList<Tile> Decode(string encoded) => Decode(encoded, preview: false);
+
+    private static IReadOnlyList<Tile> Decode(string encoded, bool preview)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(encoded);
         byte[] envelope;
@@ -129,12 +132,15 @@ public static class MapCodec
             throw new FormatException("Expected a Logic Arrows v5 raw or zlib map payload.");
         }
 
+        int maximumBytes = preview ? MaximumPreviewBytes : MaximumLevelBytes;
         ReadOnlyMemory<byte> payloadBytes = envelope.AsMemory(HeaderLength);
-        if (payloadBytes.Length > MaximumLevelBytes)
-            throw new FormatException("The Logic Arrows Level payload exceeds the game's 16 MiB limit.");
-        ReadOnlySpan<byte> body = envelope[2] == 1 ? Decompress(payloadBytes) : payloadBytes.Span;
+        if (payloadBytes.Length > maximumBytes)
+            throw BodyLimitError(preview);
+        ReadOnlySpan<byte> body = envelope[2] == 1 ? Decompress(payloadBytes, maximumBytes, preview) : payloadBytes.Span;
         Reader reader = new(body);
         ushort chunkCount = reader.UInt16();
+        if (preview && chunkCount > MaximumPreviewChunks)
+            throw new FormatException($"A Logic Arrows preview can contain at most {MaximumPreviewChunks} chunks.");
         List<Tile> tiles = [];
         HashSet<Position> occupied = [];
 
@@ -146,6 +152,8 @@ public static class MapCodec
             for (int group = 0; group < groupCount; group++)
             {
                 byte type = reader.Byte();
+                if (type == 0)
+                    throw new FormatException("Map data contains a tile record with empty type 0.");
                 int tileCount = reader.Byte() + 1;
                 for (int row = 0; row < tileCount; row++)
                 {
@@ -190,12 +198,22 @@ public static class MapCodec
             {
                 throw new FormatException($"Map wrapper has no string '{field}' field.");
             }
-            return Decode(data.GetString()!);
+            return Decode(data.GetString()!, preview);
         }
         catch (JsonException exception) { throw new FormatException("Map wrapper is not valid JSON.", exception); }
     }
 
-    public static string Write(string name, IReadOnlyList<Tile> tiles, string? templateJson = null)
+    public static string Write(string name, IReadOnlyList<Tile> tiles, string? templateJson = null) =>
+        WriteCore(name, tiles, templateJson, settings: null);
+
+    /// <summary>Writes a Level, applying the specified settings over its defaults or template.</summary>
+    public static string Write(string name, IReadOnlyList<Tile> tiles, string? templateJson, LevelSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return WriteCore(name, tiles, templateJson, settings);
+    }
+
+    private static string WriteCore(string name, IReadOnlyList<Tile> tiles, string? templateJson, LevelSettings? settings)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(tiles);
@@ -216,23 +234,65 @@ public static class MapCodec
                 writer.WritePropertyName("tags"); writer.WriteStartArray(); writer.WriteStringValue("level"); writer.WriteEndArray();
                 writer.WritePropertyName("_preview_header_end"); writer.WriteStartObject(); writer.WriteNumber("version", 1); writer.WriteNumber("fields", 395); writer.WriteEndObject();
                 writer.WriteString("data", data);
-                writer.WritePropertyName("level_settings"); writer.WriteStartObject(); writer.WriteBoolean("show_progress", false); writer.WriteBoolean("all_arrows", true); writer.WriteBoolean("predict_signals", false); writer.WriteEndObject();
+                WriteLevelSettings(writer, new LevelSettings
+                {
+                    ShowProgress = settings?.ShowProgress ?? false,
+                    AllArrows = settings?.AllArrows ?? true,
+                    PredictSignals = settings?.PredictSignals ?? false,
+                });
             }
             else
             {
                 using JsonDocument template = JsonDocument.Parse(templateJson);
                 ValidateLevelWrapper(template.RootElement);
+                var overrides = settings is { ShowProgress: not null } or { AllArrows: not null } or { PredictSignals: not null }
+                    ? settings
+                    : null;
+                bool wroteSettings = false;
                 foreach (JsonProperty property in template.RootElement.EnumerateObject())
                 {
                     if (property.NameEquals("name")) writer.WriteString("name", name);
                     else if (property.NameEquals("data")) writer.WriteString("data", data);
                     else if (property.NameEquals("preview_data")) writer.WriteString("preview_data", previewData);
+                    else if (overrides is not null && property.NameEquals("level_settings"))
+                    {
+                        if (property.Value.ValueKind != JsonValueKind.Object)
+                            throw new FormatException("Map template level_settings must be a JSON object when applying settings.");
+                        WriteLevelSettings(writer, overrides, property.Value);
+                        wroteSettings = true;
+                    }
                     else { property.WriteTo(writer); }
                 }
+                if (overrides is not null && !wroteSettings)
+                    WriteLevelSettings(writer, overrides);
             }
             writer.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void WriteLevelSettings(Utf8JsonWriter writer, LevelSettings settings, JsonElement template = default)
+    {
+        writer.WriteStartObject("level_settings");
+        if (template.ValueKind == JsonValueKind.Object)
+        {
+            foreach (JsonProperty property in template.EnumerateObject())
+            {
+                if ((settings.ShowProgress.HasValue && property.NameEquals("show_progress")) ||
+                    (settings.AllArrows.HasValue && property.NameEquals("all_arrows")) ||
+                    (settings.PredictSignals.HasValue && property.NameEquals("predict_signals")))
+                    continue;
+
+                property.WriteTo(writer);
+            }
+        }
+        if (settings.ShowProgress is { } showProgress)
+            writer.WriteBoolean("show_progress", showProgress);
+        if (settings.AllArrows is { } allArrows)
+            writer.WriteBoolean("all_arrows", allArrows);
+        if (settings.PredictSignals is { } predictSignals)
+            writer.WriteBoolean("predict_signals", predictSignals);
+        writer.WriteEndObject();
     }
 
     /// <summary>Replaces a Level's tile payload while keeping its existing wrapper metadata.</summary>
@@ -243,6 +303,14 @@ public static class MapCodec
         byte[] wrapper = Encoding.UTF8.GetBytes(existingMapJson);
         using JsonDocument existing = JsonDocument.Parse(wrapper);
         ValidateLevelWrapper(existing.RootElement);
+        try
+        {
+            Decode(existing.RootElement.GetProperty("preview_data").GetString()!, preview: true);
+        }
+        catch (Exception exception) when (exception is FormatException or ArgumentException)
+        {
+            throw new FormatException($"Cannot preserve the existing Level preview. {exception.Message}", exception);
+        }
 
         // Keep the wrapper text so every field survives, including 64-bit Steam
         // IDs and any editor fields the compiler doesn't know about.
@@ -352,27 +420,93 @@ public static class MapCodec
     private static ushort PackChunkCoordinate(int coordinate) => checked((ushort)(Math.Abs(coordinate) | (coordinate < 0 ? 0x8000 : 0)));
     private static int UnpackChunkCoordinate(ushort value) => (value & 0x8000) == 0 ? value : -(value & 0x7fff);
     private static void WriteUInt16(Stream stream, ushort value) { Span<byte> bytes = stackalloc byte[2]; BinaryPrimitives.WriteUInt16LittleEndian(bytes, value); stream.Write(bytes); }
-    private static byte[] Decompress(ReadOnlyMemory<byte> body)
+    private static FormatException BodyLimitError(bool preview) => new(preview
+        ? "The Logic Arrows preview payload exceeds the game's 1 MiB limit."
+        : "The Logic Arrows Level payload exceeds the game's 16 MiB limit.");
+
+    private static byte[] Decompress(ReadOnlyMemory<byte> body, int maximumBytes, bool preview)
     {
+        if (body.Length < 6)
+            throw new FormatException("Map payload has incomplete zlib data.");
+
         try
         {
-            using var source = new ReadOnlyMemoryStream(body);
+            using var source = new ZLibPayloadStream(body);
             using var zlib = new ZLibStream(source, CompressionMode.Decompress);
             using var result = new MemoryStream();
             Span<byte> buffer = stackalloc byte[8192];
             int bytesRead;
             while ((bytesRead = zlib.Read(buffer)) != 0)
             {
-                if (result.Length + bytesRead > MaximumLevelBytes)
-                    throw new FormatException("The expanded Logic Arrows Level payload exceeds the game's 16 MiB limit.");
+                if (result.Length + bytesRead > maximumBytes)
+                    throw BodyLimitError(preview);
                 result.Write(buffer[..bytesRead]);
             }
-            return result.ToArray();
+            var expanded = result.GetBuffer().AsSpan(0, (int)result.Length);
+            // ZLibStream can reach input EOF without reporting a missing footer
+            // when the deflate data already produced all its output.
+            if (Adler32(expanded) != BinaryPrimitives.ReadUInt32BigEndian(body.Span[^4..]))
+                throw new FormatException("Map payload has an incomplete or invalid zlib checksum.");
+            if (source.Position != source.Length)
+                throw new FormatException("Map payload has trailing bytes after its zlib stream.");
+            return expanded.ToArray();
         }
         catch (InvalidDataException exception)
         {
             throw new FormatException("Map payload has invalid zlib data.", exception);
         }
+    }
+
+    private sealed class ZLibPayloadStream(ReadOnlyMemory<byte> payload) : Stream
+    {
+        private int offset;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => payload.Length;
+        public override long Position
+        {
+            get => offset;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            // Deliver the final four bytes individually so inflate cannot
+            // buffer a trailing suffix along with an earlier complete footer.
+            int bulkBytes = Math.Max(1, payload.Length - offset - 4);
+            int count = Math.Min(buffer.Length, Math.Min(bulkBytes, payload.Length - offset));
+            payload.Span.Slice(offset, count).CopyTo(buffer);
+            offset += count;
+            return count;
+        }
+
+        public override int Read(byte[] buffer, int index, int count) => Read(buffer.AsSpan(index, count));
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long position, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int index, int count) => throw new NotSupportedException();
+    }
+
+    private static uint Adler32(ReadOnlySpan<byte> data)
+    {
+        const uint modulus = 65521;
+        uint a = 1, b = 0;
+        while (!data.IsEmpty)
+        {
+            // Bound each block so the unreduced running sums fit in uint.
+            int length = Math.Min(5552, data.Length);
+            foreach (byte value in data[..length])
+            {
+                a += value;
+                b += a;
+            }
+            a %= modulus;
+            b %= modulus;
+            data = data[length..];
+        }
+        return (b << 16) | a;
     }
 
     private ref struct Reader(ReadOnlySpan<byte> bytes)

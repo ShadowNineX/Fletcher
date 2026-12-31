@@ -13,8 +13,9 @@
 | `"arrows"` | A fixed 4×4 tile circuit | Holds four lamp signals in native T flip-flops. The display sends a pulse when a channel changes. The last lamp updates three game ticks after the pulse. |
 | `"rgb"` | A fixed 2×2 square of walls | Approximates an indexed RGB palette with mixtures of preset wall colors. |
 | `"rgb-lamps"` | A fixed 3×3 cell | Approximates a palette with paired red, green, and blue lamps and a black center wall. |
+| `"rgb-tiles"` | A fixed 3×3 cell | Matches indexed RGB colors to tinted walls or self-holding lamp pairs. Dark gray pixels use neutral wall tints. |
 
-The four palette styles accept `color`, `hold`, `slice`, and `sliceWork`. The foreground defaults to green. Choose a visible preset against the black background. A lamp screen accepts red, blue, yellow, green, orange, or purple and defaults to bright green. See the [target guide](../logic-arrows.md#ticks-and-backend-boundaries) for the physical color layouts and [Level limits](../logic-arrows.md#map-files) for maximum footprints.
+The palette styles accept `color`, `hold`, `slice`, and `sliceWork`. The foreground defaults to green. Choose a visible preset against the black background. A lamp screen accepts red, blue, yellow, green, orange, or purple and defaults to bright green. See the [target guide](../logic-arrows.md#ticks-and-backend-boundaries) for the physical color layouts and [Level limits](../logic-arrows.md#map-files) for maximum footprints.
 
 ## Draw pixels
 
@@ -38,7 +39,7 @@ Build and open the map using the [getting-started steps](getting-started.md#buil
 
 On a palette screen, a fifth `int` argument to `pixel` records a source index from 0 to 255 for that pixel. Read it during the same staged frame with `pixelIndexAt(x, y)`. An out-of-bounds or unindexed position returns `-1`. Omitting the index, setting the pixel off, or passing an invalid index clears that pixel's index. Indices stay available across slices and reset when the next logical frame begins.
 
-With `"rgb"` or `"rgb-lamps"`, call `screenPalette(values)` with a `[256]bits<24>` array of packed `0xRRGGBB` colors. Subsequent indexed draws use the palette for the current logical tick. Pass a regular `color` in the fourth argument for fallback. Captured frames retain the rendered color patterns.
+With `"rgb"`, `"rgb-lamps"`, or `"rgb-tiles"`, call `screenPalette(values)` with a `[256]bits<24>` array of packed `0xRRGGBB` colors. Subsequent indexed draws use the palette for the current logical tick. Pass a regular `color` in the fourth argument for fallback. Captured frames retain the rendered color patterns.
 
 ## Keep or capture a frame
 

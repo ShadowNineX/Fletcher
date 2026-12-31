@@ -34,6 +34,7 @@ internal sealed partial class ScriptEmitter
                 Line("function __prepareTables() { return true; }");
         }
         EmitFileHelpers();
+        EmitTileHelpers();
     }
 
     private string TableReference(ConstantArray array)
@@ -97,7 +98,6 @@ internal sealed partial class ScriptEmitter
             Line($"let {name};");
         Line("let __tablesReady = false;");
         Line("function __prepareTables() {");
-        indent++;
         Line("if (__tablesReady) return true;");
         for (var id = 0; id < tableScripts.Count; id++)
         {
@@ -108,7 +108,6 @@ internal sealed partial class ScriptEmitter
             Line($"{name} = {value};");
         Line("__tablesReady = true;");
         Line("return true;");
-        indent--;
         Line("}");
     }
 

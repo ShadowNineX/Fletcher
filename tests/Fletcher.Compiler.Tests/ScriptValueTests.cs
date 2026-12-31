@@ -1,5 +1,6 @@
-using Fletcher.Compiler;
+using System.Diagnostics;
 using System.Text.RegularExpressions;
+using Fletcher.Compiler;
 using Xunit;
 
 namespace Fletcher.Compiler.Tests;
@@ -65,9 +66,51 @@ public sealed class ScriptValueTests
             }
             """);
 
-        Assert.Contains("return __methods[receiver.t][method](receiver.v, ...args);", script, StringComparison.Ordinal);
+        Assert.Contains("function __dispatch0(receiver, method)", script, StringComparison.Ordinal);
+        Assert.Contains("return __methods[receiver.t][method](receiver.v);", script, StringComparison.Ordinal);
         Assert.Contains("Object.freeze({ t:", script, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(script, @"v\d+ = __copy\d+\(v\d+\);"));
+    }
+
+    [Fact]
+    public async Task EmitTests_StringRange_UsesUnicodeIterationWithoutArraySnapshot()
+    {
+        var script = await EmitAsync("""
+            test "string code points" {
+                var count int = 0
+                var total int = 0
+                var text string = ""
+                for index, character := range "A😀B" {
+                    if index == 0 { index = 9; character = "X" }
+                    count = count + 1
+                    total = total + index
+                    text = text + character
+                }
+                assert(count == 3)
+                assert(total == 12)
+                assert(text == "X😀B")
+            }
+            """);
+
+        Assert.Contains("for (const __t", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Array.from", script, StringComparison.Ordinal);
+        await RunScriptAsync(script);
+    }
+
+    [Fact]
+    public async Task EmitTests_CodePoint_HandlesEmptyAsciiAndUnicodeText()
+    {
+        var script = await EmitAsync("""
+            test "code points" {
+                var text string = "😀"
+                assert(codePoint("") == -1)
+                assert(codePoint("A") == 65)
+                assert(codePoint(text) == 128512)
+            }
+            """);
+
+        Assert.Contains(".codePointAt(0) ?? -1", script, StringComparison.Ordinal);
+        await RunScriptAsync(script);
     }
 
     private static async Task<string> EmitAsync(string source)
@@ -79,6 +122,24 @@ public sealed class ScriptValueTests
             cancellationToken: TestContext.Current.CancellationToken);
         Assert.Empty(result.Diagnostics);
         return Assert.IsType<string>(result.Script);
+    }
+
+    private static async Task RunScriptAsync(string script)
+    {
+        using var directory = new TemporaryDirectory();
+        var path = Path.Combine(directory.Path, "test.mjs");
+        await File.WriteAllTextAsync(path, script, TestContext.Current.CancellationToken);
+        var start = new ProcessStartInfo("node")
+        {
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        start.ArgumentList.Add(path);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start Node.js.");
+        var errorTask = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+        var error = await errorTask;
+        Assert.True(process.ExitCode == 0, error);
     }
 
     private sealed class TemporaryDirectory : IDisposable

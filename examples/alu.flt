@@ -1,0 +1,16 @@
+// Four-bit results wrap modulo 16. The two operation bits select a bank
+// (logic or arithmetic) and one of the two operations in that bank.
+func calculate(a bits<4>, b bits<4>, operation bits<2>) bits<4> {
+    if operation[1] {
+        if operation[0] { return a - b } else { return a + b }
+    } else {
+        if operation[0] { return a ^ b } else { return a & b }
+    }
+}
+
+map "Four-bit ALU" {
+    input a bits<4>
+    input b bits<4>
+    input operation bits<2>
+    output result bits<4> = calculate(a, b, operation)
+}

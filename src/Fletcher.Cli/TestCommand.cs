@@ -50,10 +50,12 @@ internal static class TestCommand
         var packageCount = 0;
         var selectedTests = 0;
         var exitCode = 0;
-        while (remaining.Count > 0)
+        foreach (var representative in tests)
         {
+            if (!remaining.Remove(representative))
+                continue;
+
             cancellationToken.ThrowIfCancellationRequested();
-            var representative = remaining.OrderBy(file => file, StringComparer.OrdinalIgnoreCase).First();
             var (packageExitCode, packageTestCount, sourceTexts) = await RunPackageAsync(representative, includeSiblingTests: true, filter, packageRoot,
                 assetRoot, cancellationToken);
             if (packageTestCount > 0)
@@ -65,9 +67,6 @@ internal static class TestCommand
                 exitCode = packageExitCode;
             foreach (var source in sourceTexts.Keys)
                 remaining.Remove(Path.GetFullPath(source));
-            // A failed load can have no source map. Always make progress while
-            // retaining the diagnostic for the representative file.
-            remaining.Remove(representative);
         }
 
         if (selectedTests == 0)

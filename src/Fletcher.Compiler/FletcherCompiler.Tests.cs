@@ -37,7 +37,7 @@ public static partial class FletcherCompiler
 
         cancellationToken.ThrowIfCancellationRequested();
         var imports = new FileImports(assetRoot is null ? null : Path.GetFullPath(assetRoot), cancellationToken);
-        var binder = new Binder(fullPath, loader.Units, imports);
+        var binder = new Binder(fullPath, loader.Units, imports, cancellationToken);
         var program = binder.Bind(new MapDeclarationSyntax("Tests", [], default), tests);
         if (binder.Diagnostics.Count != 0)
             return new(null, binder.Diagnostics, loader.Texts, tests.Length);

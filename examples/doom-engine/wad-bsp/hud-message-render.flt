@@ -12,17 +12,11 @@ import "wad"
 import "walls"
 
 const hudMessageCharacters = 80
-const hudGlyphs = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_"
-const hudLowercase = "abcdefghijklmnopqrstuvwxyz"
 
 func hudGlyphCode(character string) int {
-    if character == " " { return -1 }
-    for index, symbol := range hudGlyphs {
-        if character == symbol { return 33 + index }
-    }
-    for index, symbol := range hudLowercase {
-        if character == symbol { return 65 + index }
-    }
+    code := codePoint(character)
+    if code >= 97 && code <= 122 { return code - 32 }
+    if code >= 33 && code <= 95 { return code }
     return -1
 }
 

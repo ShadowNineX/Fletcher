@@ -5,6 +5,8 @@
 
 package wad
 
+import "engine"
+
 const AnimationTics = 8
 const BuiltinAnimationCount = 22
 
@@ -34,6 +36,11 @@ type FrameAnimations struct {
     cycles AnimationSet
     flats [animationIndexWords]bits<32>
     textures [animationIndexWords]bits<32>
+    // Large PWADs can put an animdefs endpoint well past the common first
+    // 512 resources. Keep the fixed words above for the usual case, then use
+    // sparse words so those ranges do not pay the per-frame cycle scan.
+    extraFlats engine.PagedSlots<bits<32>>
+    extraTextures engine.PagedSlots<bits<32>>
 }
 
 func IndexFrameAnimations(cycles AnimationSet) FrameAnimations {
@@ -42,14 +49,26 @@ func IndexFrameAnimations(cycles AnimationSet) FrameAnimations {
         cycle := cycles.Ranges[id]
         first, last := cycle.Base, cycle.Last
         if first < 0 { first = 0 }
-        if last >= indexedAnimationLimit { last = indexedAnimationLimit - 1 }
-        for offset := range last - first + 1 {
+        inlineLast := last
+        if inlineLast >= indexedAnimationLimit { inlineLast = indexedAnimationLimit - 1 }
+        for offset := range inlineLast - first + 1 {
             index := first + offset
             word := index >> 5
             mask := bits<32>(1) << (index & 31)
             if cycle.Texture {
                 result.textures[word] = result.textures[word] | mask
             } else { result.flats[word] = result.flats[word] | mask }
+        }
+        if last >= indexedAnimationLimit {
+            if first < indexedAnimationLimit { first = indexedAnimationLimit }
+            for offset := range last - first + 1 {
+                index := first + offset
+                word := index >> 5
+                mask := bits<32>(1) << (index & 31)
+                if cycle.Texture {
+                    result.extraTextures = result.extraTextures.With(word, result.extraTextures.At(word) | mask)
+                } else { result.extraFlats = result.extraFlats.With(word, result.extraFlats.At(word) | mask) }
+            }
         }
     }
     return result
@@ -58,12 +77,18 @@ func IndexFrameAnimations(cycles AnimationSet) FrameAnimations {
 func (animations FrameAnimations) Active() bit { return animations.cycles.Count > 0 }
 
 func (animations FrameAnimations) TextureFrame(index int, tic int) int {
-    if index >= 0 && index < indexedAnimationLimit && !animations.textures[index >> 5][index & 31] { return index }
+    if index >= 0 {
+        if index < indexedAnimationLimit && !animations.textures[index >> 5][index & 31] { return index }
+        if index >= indexedAnimationLimit && !animations.extraTextures.At(index >> 5)[index & 31] { return index }
+    }
     return AnimatedTextureIndex(animations.cycles, index, tic)
 }
 
 func (animations FrameAnimations) FlatFrame(index int, tic int) int {
-    if index >= 0 && index < indexedAnimationLimit && !animations.flats[index >> 5][index & 31] { return index }
+    if index >= 0 {
+        if index < indexedAnimationLimit && !animations.flats[index >> 5][index & 31] { return index }
+        if index >= indexedAnimationLimit && !animations.extraFlats.At(index >> 5)[index & 31] { return index }
+    }
     return AnimatedFlatIndex(animations.cycles, index, tic)
 }
 

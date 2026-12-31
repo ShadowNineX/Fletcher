@@ -38,9 +38,7 @@ internal sealed partial class ScriptEmitter
         Line($"const slot = ({function.Id} ^ {id} ^ {index}) & 255;");
         Line("const entry = __fileReads[slot];");
         Line($"if (entry && entry[0] === {function.Id} && entry[1] === {id} && entry[2] === {index}) {{");
-        indent++;
         Line("return entry[3];");
-        indent--;
         Line("}");
         EmitWorkStep();
         Line($"const result = {Expr(value)};");
@@ -103,9 +101,19 @@ internal sealed partial class ScriptEmitter
                 const id = -slot - 2;
                 if (__sharedFiles[slot] !== undefined) return id;
                 const key = __sharedFileKeys[slot];
-                const source = globalState[key];
+                let source = globalState[key];
                 if (source === undefined || source === null) return -1;
-                if (!Array.isArray(source)) throw new Error("Invalid Fletcher shared bytes for " + key);
+                if (!Array.isArray(source)) {
+                    if (typeof source !== "object" || !("tick" in source || "bytes" in source))
+                        throw new Error("Invalid Fletcher shared bytes for " + key);
+                    if (!Number.isInteger(source.tick))
+                        throw new Error("Invalid Fletcher shared bytes tick for " + key);
+                    // A publication becomes visible after the producer's host
+                    // tick, regardless of Script Block callback ordering.
+                    if (world.getTick() <= source.tick) return -1;
+                    source = source.bytes;
+                    if (!Array.isArray(source)) throw new Error("Invalid Fletcher shared bytes for " + key);
+                }
                 const snapshot = new Uint8Array(source.length);
                 for (let i = 0; i < snapshot.length; i++) {
                     const byte = source[i];

@@ -18,6 +18,9 @@ internal sealed partial class ScriptEmitter
             function __pixel() { __noGame("pixel()"); }
             function __pixelIndexAt() { return __noGame("pixelIndexAt()"); }
             function __screenPalette() { __noGame("screenPalette()"); }
+            function __captureScreen() { return __noGame("captureScreen()"); }
+            function __preserveScreen() { __noGame("preserveScreen()"); }
+            function __revealScreen() { __noGame("revealScreen()"); }
             function __noGame(name) { throw new Error(name + " requires a running map"); }
             let __passed = 0, __failed = 0;
             function __runTest(name, location, run) {
@@ -76,9 +79,7 @@ internal sealed partial class ScriptEmitter
         for (var i = 0; i < program.Tests.Length; i++)
         {
             Line($"function __test{i}() {{");
-            indent++;
             EmitStatements(program.Tests[i].Body);
-            indent--;
             Line("}");
         }
 

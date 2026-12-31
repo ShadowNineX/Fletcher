@@ -44,6 +44,6 @@ internal sealed partial class ScriptEmitter
         var receiver = locals[0];
         var arguments = string.Join(", ", locals.Skip(1).Prepend($"{receiver}.v"));
         return $"({string.Join(", ", assignments)}, {receiver} === null ? __uninitializedInterface() : " +
-            $"((__budget === 0 ? (yield) : 0), __methods[{receiver}.t][{Quote(call.Method)}]({arguments})))";
+            $"(($b === 0 ? (yield) : 0), __methods[{receiver}.t][{Quote(call.Method)}]({arguments})))";
     }
 }

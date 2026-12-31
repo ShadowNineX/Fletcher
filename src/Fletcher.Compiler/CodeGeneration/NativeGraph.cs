@@ -123,6 +123,23 @@ internal sealed class NativeGraph(bool factor)
         return Gate(GateKind.Xor, a, b);
     }
 
+    public int LessThan(int[] left, int[] right, bool signed)
+    {
+        var less = Low;
+        var equal = High;
+        for (var bit = left.Length - 1; bit >= 0; bit--)
+        {
+            less = Or(less, And(equal, And(Not(left[bit]), right[bit])));
+            equal = And(equal, Not(Xor(left[bit], right[bit])));
+        }
+
+        if (!signed)
+            return less;
+
+        var sign = left.Length - 1;
+        return Select(Xor(left[sign], right[sign]), left[sign], less);
+    }
+
     public int Select(int test, int yes, int no) => test switch
     {
         High => yes,

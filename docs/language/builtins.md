@@ -13,6 +13,33 @@
 
 Use [ports](maps.md#inputs) for keyboard and tile signals. See [sliced ticks](screens.md#slice-long-ticks) for when inputs, screen changes, and log entries become visible.
 
+## Camera and live tiles
+
+These calls use the game host from script code. Coordinates and numeric arguments are `int`. The mirror argument to `setTile` is a `bit`.
+
+| Call | Result or effect |
+|---|---|
+| `focusCamera(left, top, right, bottom)` | Frames bounds in game camera coordinates. |
+| `focusCamera(left, top, right, bottom, zoom)` | Frames the bounds and applies the zoom after framing completes. The Fletcher tick continues immediately. |
+| `zoomCamera(scale)` | Sets the zoom using the game's zoom scale. |
+| `getTile(x, y)` | Returns `(exists, type, rotation, flip, extra, signal)`. An empty cell returns `(false, 0, 0, false, 0, 0)`. |
+| `setTile(x, y, type, rotation, flip, extra)` | Queues a tile change. Use type IDs 1–255, rotation 0–3, and extra 0–65535. |
+| `removeTile(x, y)` | Queues removal of the tile at that position. |
+| `getSignal(x, y)` | Returns `(exists, signal)`. An empty cell returns `(false, 0)`. |
+| `setSignal(x, y, signal)` | Queues a raw game signal value at the given position. |
+
+Use the first result of a read to distinguish a missing tile from one with signal zero. Take the other results with [multiple assignment](functions.md#multiple-results). Reads see the host's current callback snapshot. A write becomes visible after the host advances, so reading immediately after a write can still return the old tile or signal. With sliced logic, the host applies writes as it advances even while the logical tick is still running. Use [`place`](tiles.md) for static circuit construction and tiles with script or message payloads.
+
+### Installed Logic Arrows timing
+
+In direct captures from Logic Arrows 20261112, `onStart` runs at host tick 0 and the first `always` callback at host tick 1. Sliced logical ticks remain zero-based. The native input-phase capture observed keyboard and mouse-button values in the order `0000`, `0100`, `0010`, `0001`. `state` and `globalState` detach assigned compound values; keep a value in a register or state field rather than relying on later mutation of the original object. See [the installed simulator-parity probes](../logic-arrows.md#installed-simulator-parity-probes) for their commands, raw-color checks, and scope limits.
+
+## Text
+
+| Call | Result |
+|---|---|
+| `codePoint(text)` | Returns the first Unicode code point in a `string` as an `int`, or `-1` when the string is empty. |
+
 ## File and shared data
 
 | Call | Result |

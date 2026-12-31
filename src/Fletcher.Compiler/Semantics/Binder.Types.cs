@@ -259,9 +259,14 @@ internal sealed partial class Binder
     {
         if (args.Contains(DataType.Error))
             return null;
-        if (specializations.Find(item => item.Declaration == template &&
-            item.ReceiverType == receiverType && item.Arguments.SequenceEqual(args)) is { } existing)
-            return existing.Function;
+        if (specializationsByDeclaration.TryGetValue(template, out var candidates))
+        {
+            foreach (var candidate in candidates)
+            {
+                if (candidate.ReceiverType == receiverType && candidate.Arguments.AsSpan().SequenceEqual(args))
+                    return candidate.Function;
+            }
+        }
         // A recursive call with new type arguments would create more function
         // bodies before the call-graph check could see the cycle.
         for (var caller = bindingSpecialization; caller is not null; caller = caller.Parent)
@@ -297,7 +302,15 @@ internal sealed partial class Binder
         var receiver = template.Receiver is { } syntax && receiverType is not null ? NewVariable(syntax.Name, receiverType) : null;
         var function = new Function(specializations.Count, template.Name, parameters, result, receiver,
             FileOf(template).Syntax.DefaultBackend == BackendKind.Circuit);
-        specializations.Add(new Specialization(template, args, receiverType, substitutions, function, bindingSpecialization));
+        var specialization = new Specialization(template, args, receiverType, substitutions, function, bindingSpecialization);
+        // Resolving a signature above may itself create specializations.
+        if (!specializationsByDeclaration.TryGetValue(template, out candidates))
+        {
+            candidates = [];
+            specializationsByDeclaration.Add(template, candidates);
+        }
+        candidates.Add(specialization);
+        specializations.Add(specialization);
         return function;
     }
 

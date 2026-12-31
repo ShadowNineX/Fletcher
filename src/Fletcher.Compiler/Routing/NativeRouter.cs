@@ -85,6 +85,24 @@ internal static partial class NativeRouter
         IReadOnlyList<Tile> fixedTiles,
         RoutingGeometry geometry)
     {
+        try
+        {
+            return RouteCore(gates, drivenSignals, outputs, fixedTiles, geometry, allowJumpMeanders: false);
+        }
+        catch (RoutingException error) when (MayNeedJumpMeander(error))
+        {
+            return RouteCore(gates, drivenSignals, outputs, fixedTiles, geometry, allowJumpMeanders: true);
+        }
+    }
+
+    private static RouteResult RouteCore(
+        IReadOnlyList<Gate> gates,
+        IReadOnlyDictionary<int, Tile> drivenSignals,
+        IReadOnlyList<OutputPin> outputs,
+        IReadOnlyList<Tile> fixedTiles,
+        RoutingGeometry geometry,
+        bool allowJumpMeanders)
+    {
         ArgumentNullException.ThrowIfNull(gates);
         ArgumentNullException.ThrowIfNull(drivenSignals);
         ArgumentNullException.ThrowIfNull(outputs);
@@ -131,6 +149,7 @@ internal static partial class NativeRouter
                     consumer,
                     timing.Padding.GetValueOrDefault(consumer),
                     timing.ShorteningRows.GetValueOrDefault(consumer, NoShortcuts),
+                    allowJumpMeanders,
                     occupied);
                 int arrivalLatency = sourceLatency + path.Hops;
                 routeHops[consumer] = path.Hops;
@@ -269,6 +288,11 @@ internal static partial class NativeRouter
 
         return occupied;
     }
+
+    private static bool MayNeedJumpMeander(RoutingException error) =>
+        error.Message.StartsWith("Route collides", StringComparison.Ordinal) ||
+        error.Message.StartsWith("Route cannot cross a bus", StringComparison.Ordinal) ||
+        error.Message.Contains("phase padding", StringComparison.Ordinal);
 
     private static void ValidateGates(IReadOnlyList<Gate> gates, IReadOnlyDictionary<int, Tile> drivenSignals)
     {
@@ -438,7 +462,7 @@ internal static partial class NativeRouter
     {
         foreach (Bus bus in buses)
         {
-            int endX = bus.Consumers.Max(consumer => consumer.Target.X);
+            int endX = bus.EndX;
             Position terminator = new(endX + 1, bus.Start.Y);
             if (!bus.Start.FitsMap || !terminator.FitsMap)
                 throw new RoutingException($"Signal bus {bus.Signal} extends outside the v5 map coordinate range.");
@@ -467,6 +491,7 @@ internal static partial class NativeRouter
         Consumer consumer,
         int padding,
         IReadOnlySet<int> shorteningRows,
+        bool allowJumpMeanders,
         IDictionary<Position, Tile> occupied)
     {
         Position splitterPosition = new(consumer.Target.X, bus.Start.Y);
@@ -485,7 +510,9 @@ internal static partial class NativeRouter
                 continue;
             }
 
-            int meanderDirection = padding >= 2
+            bool canPadHere = padding >= 2 && (!allowJumpMeanders ||
+                !IsCrossingBarrier(new Position(consumer.Target.X, y + 1), occupied));
+            int meanderDirection = canPadHere
                 ? FindMeanderDirection(consumer.Target.X, y, consumer.Target.Y, occupied)
                 : 0;
             if (meanderDirection != 0)
@@ -497,6 +524,26 @@ internal static partial class NativeRouter
                 Place(position, new Tile(position, Arrow, outward), occupied);
                 Place(side, new Tile(side, Arrow, Down), occupied);
                 Place(lowerSide, new Tile(lowerSide, Arrow, inward), occupied);
+                padding -= 2;
+                y++;
+                hops += 3;
+                continue;
+            }
+
+            int jumpMeanderDirection = allowJumpMeanders && canPadHere
+                ? FindJumpMeanderDirection(consumer.Target.X, y, consumer.Target.Y, occupied)
+                : 0;
+            if (jumpMeanderDirection != 0)
+            {
+                // A blue arrow skips one occupied neighbouring lane while
+                // preserving the three-hop, two-tick phase detour.
+                Position side = new(consumer.Target.X + jumpMeanderDirection * 2, y);
+                Position lowerSide = new(consumer.Target.X + jumpMeanderDirection * 2, y + 1);
+                byte outward = jumpMeanderDirection > 0 ? Right : (byte)3;
+                byte inward = jumpMeanderDirection > 0 ? (byte)3 : Right;
+                Place(position, new Tile(position, BlueArrow, outward), occupied);
+                Place(side, new Tile(side, Arrow, Down), occupied);
+                Place(lowerSide, new Tile(lowerSide, BlueArrow, inward), occupied);
                 padding -= 2;
                 y++;
                 hops += 3;
@@ -532,11 +579,36 @@ internal static partial class NativeRouter
         return 0;
     }
 
+    private static int FindJumpMeanderDirection(int x, int y, int targetY, IDictionary<Position, Tile> occupied)
+    {
+        if (CanJumpMeander(x, y, targetY, 1, occupied)) return 1;
+        if (CanJumpMeander(x, y, targetY, -1, occupied)) return -1;
+        return 0;
+    }
+
     private static bool CanMeander(int x, int y, int targetY, int direction, IDictionary<Position, Tile> occupied) =>
         y < targetY &&
         !occupied.ContainsKey(new Position(x, y)) &&
         !occupied.ContainsKey(new Position(x + direction, y)) &&
         !occupied.ContainsKey(new Position(x + direction, y + 1));
+
+    private static bool CanJumpMeander(int x, int y, int targetY, int direction, IDictionary<Position, Tile> occupied)
+    {
+        Position position = new(x, y);
+        Position skipped = new(x + direction, y);
+        Position side = new(x + direction * 2, y);
+        Position lowerSkipped = new(x + direction, y + 1);
+        Position lowerSide = new(x + direction * 2, y + 1);
+        return y < targetY &&
+            !occupied.ContainsKey(position) &&
+            !occupied.ContainsKey(side) &&
+            !occupied.ContainsKey(lowerSide) &&
+            !EmitsTo(skipped, side, occupied) &&
+            !EmitsTo(lowerSkipped, lowerSide, occupied);
+    }
+
+    private static bool EmitsTo(Position source, Position destination, IDictionary<Position, Tile> occupied) =>
+        occupied.TryGetValue(source, out Tile? tile) && TileCatalog.Destinations(tile).Contains(destination);
 
     private static bool IsReservedBus(Position position, IDictionary<Position, Tile> occupied) =>
         occupied.TryGetValue(position, out Tile? tile) &&
@@ -603,7 +675,11 @@ internal static partial class NativeRouter
 
     private sealed record Consumer(int Signal, Position Target, Position Sink, byte FinalRotation, int? GateId, int? TimingGroup, bool Direct = false);
 
-    private sealed record Bus(int Signal, Position Start, IReadOnlyList<Consumer> Consumers);
+    private sealed record Bus(int Signal, Position Start, IReadOnlyList<Consumer> Consumers)
+    {
+        // BuildBuses orders these consumers from west to east.
+        public int EndX => Consumers[^1].Target.X;
+    }
 
     private sealed record TimingPlan(
         IReadOnlyDictionary<int, int> SignalLatencies,

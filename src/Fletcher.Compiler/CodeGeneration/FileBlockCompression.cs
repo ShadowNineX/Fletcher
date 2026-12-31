@@ -22,14 +22,18 @@ internal sealed record FileBlockCompression(string?[] Blocks, int CharactersSave
         if (data.Length >= 13)
         {
             var heads = new ushort[1 << HashBits];
-            var previous = new ushort[Math.Min(ChunkBytes, data.Length)];
+            var maximumChunkLength = Math.Min(ChunkBytes, data.Length);
+            var previous = new ushort[maximumChunkLength];
+            using var output = new MemoryStream(maximumChunkLength);
             for (var start = 0; start < data.Length; start += ChunkBytes)
             {
                 var chunk = data.Slice(start, Math.Min(ChunkBytes, data.Length - start));
                 if (chunk.Length < 13)
                     continue;
                 Array.Clear(heads);
-                var packed = EncodeBlock(chunk, heads, previous);
+                output.SetLength(0);
+                EncodeBlock(chunk, heads, previous, output);
+                var packed = output.GetBuffer().AsSpan(0, (int)output.Length);
                 var saving = 4 * ((chunk.Length + 2) / 3) - (1 + 4 * ((packed.Length + 2) / 3));
                 if (saving <= 0)
                     continue;
@@ -40,9 +44,8 @@ internal sealed record FileBlockCompression(string?[] Blocks, int CharactersSave
         return new(blocks, saved);
     }
 
-    private static byte[] EncodeBlock(ReadOnlySpan<byte> input, ushort[] heads, ushort[] previous)
+    private static void EncodeBlock(ReadOnlySpan<byte> input, ushort[] heads, ushort[] previous, MemoryStream output)
     {
-        using var output = new MemoryStream(input.Length);
         var anchor = 0;
         var position = 0;
         // LZ4 requires a final literal run of at least five bytes and a last
@@ -85,7 +88,6 @@ internal sealed record FileBlockCompression(string?[] Blocks, int CharactersSave
             anchor = position = end;
         }
         WriteLiterals(output, input[anchor..], 0);
-        return output.ToArray();
     }
 
     private static int Insert(uint word, int position, ushort[] heads, ushort[] previous)

@@ -17,39 +17,23 @@ internal sealed class MapCompiler(IrProgram program)
     private static readonly (Position Offset, byte Facing)[] KeyNeighbors =
         [(new(-1, 0), Right), (new(0, -1), Down), (new(1, 0), Left), (new(0, 1), Up)];
 
-    private readonly Dictionary<Variable, string> fallback = [];
-    private readonly HashSet<Variable> scriptOnly = [];
     private readonly HashSet<Position> manualPositions = [.. program.ManualTiles.Select(tile => tile.Position)];
+    private ControllerPayloads? lastController;
 
     public (IReadOnlyList<Tile> Tiles, string Explanation) Compile()
     {
         var tickReads = BoundTree.References(program.Tick).Where(variable => variable.IsMapValue).ToHashSet();
         var reachable = FindLiveBindings(tickReads);
         Binding[] live = [.. program.Bindings.Where(binding => reachable.Contains(binding.Symbol))];
-        while (true)
+        var selection = SelectBackends(live, factor: true);
+        try
         {
-            var selection = SelectBackends(live, factor: true);
-            try
-            {
-                var placement = PlaceBestGraph(selection, live, tickReads);
-                return (placement.Tiles, placement.Explanation);
-            }
-            catch (Exception error) when (error is RoutingException or MapLayoutException { RetryBackend: true })
-            {
-                bool CanRetry(Binding binding) => binding.Backend == Backend.Auto &&
-                    selection.Native.ContainsKey(binding.Symbol) && !RequiresCircuit(binding.Value);
-                var retry = error is MapLayoutException { NativeBinding: { } failed }
-                    ? live.FirstOrDefault(binding => binding.Symbol == failed && CanRetry(binding)) : null;
-                retry ??= live.LastOrDefault(CanRetry);
-                if (retry is null)
-                {
-                    if (error is RoutingException)
-                        throw new RoutingException($"Cannot route native circuit. {error.Message}");
-                    throw;
-                }
-                scriptOnly.Add(retry.Symbol);
-                fallback[retry.Symbol] = $"placement: {error.Message}";
-            }
+            var placement = PlaceBestGraph(selection, live, tickReads);
+            return (placement.Tiles, placement.Explanation);
+        }
+        catch (RoutingException error)
+        {
+            throw new RoutingException($"Cannot route native circuit. {error.Message}");
         }
     }
 
@@ -84,10 +68,9 @@ internal sealed class MapCompiler(IrProgram program)
         List<Binding> script = [];
         foreach (var binding in live)
         {
-            var requiresCircuit = RequiresCircuit(binding.Value);
-            if (binding.Backend == Backend.Script || scriptOnly.Contains(binding.Symbol))
+            if (binding.Backend == Backend.Script)
             {
-                if (requiresCircuit)
+                if (RequiresCircuit(binding.Value))
                     throw new NativeException($"'{binding.Symbol.Name}' requires a native circuit because it invokes a circuit-only function.");
                 script.Add(binding);
                 continue;
@@ -97,14 +80,10 @@ internal sealed class MapCompiler(IrProgram program)
                 var evaluator = new NativeEvaluator(graph, reference => native.TryGetValue(reference, out var bits) ? bits : graph.Input(reference));
                 native.Add(binding.Symbol, evaluator.Lower(binding.Value));
             }
-            catch (NativeException error) when (binding.Backend == Backend.Auto && !requiresCircuit)
-            {
-                fallback[binding.Symbol] = error.Message;
-                script.Add(binding);
-            }
             catch (NativeException error)
             {
-                throw new NativeException($"'{binding.Symbol.Name}' requires a native circuit. {error.Message}");
+                throw new NativeException($"'{binding.Symbol.Name}' requires a native circuit. {error.Message} " +
+                    "Put the binding in script { ... } or use backend script to opt into JavaScript.");
             }
         }
         return new Selection(graph, native, script);
@@ -142,13 +121,10 @@ internal sealed class MapCompiler(IrProgram program)
         try
         {
             var unfactored = SelectBackends(live, factor: false);
-            if (selection.Script.SequenceEqual(unfactored.Script))
-            {
-                var candidate = PlaceSmallest(unfactored, live, tickReads);
-                if (factored is null || (candidate.Tiles.Count, candidate.Area).CompareTo((factored.Tiles.Count, factored.Area)) < 0 &&
-                    factored.TapLatencies.All(tap => candidate.TapLatencies.GetValueOrDefault(tap.Key) == tap.Value))
-                    return candidate;
-            }
+            var candidate = PlaceSmallest(unfactored, live, tickReads);
+            if (factored is null || (candidate.Tiles.Count, candidate.Area).CompareTo((factored.Tiles.Count, factored.Area)) < 0 &&
+                factored.TapLatencies.All(tap => candidate.TapLatencies.GetValueOrDefault(tap.Key) == tap.Value))
+                return candidate;
         }
         catch (Exception error) when (error is NativeException or RoutingException or MapLayoutException)
         {
@@ -172,7 +148,7 @@ internal sealed class MapCompiler(IrProgram program)
             }
             catch (Exception retry) when (retry is RoutingException or MapLayoutException)
             {
-                // The initial error retains the sink for automatic backend recovery.
+                // Preserve the initial routing failure after all physical retries fail.
             }
             throw;
         }
@@ -188,14 +164,25 @@ internal sealed class MapCompiler(IrProgram program)
         if (selection.Native.Count == 0)
             return Place(selection, live, reads, RoutingGeometry.Standard, null, allowAdjacentOutputs: false, out _);
 
-        // Treat the standard layout's script sample times as constraints for
-        // every candidate. Shorter geometry can put the delay on a shared tap leg.
-        var reference = reads.Any(selection.Native.ContainsKey)
-            ? Place(selection, live, reads, RoutingGeometry.Standard with { SeparateComponents = separateComponents },
-                null, allowAdjacentOutputs: false, out _)
-            : null;
-        var best = reference;
+        // Prefer the standard layout's script sample times. Fixed anchors can
+        // make that layout impossible, in which case the first routable layout sets the times.
+        bool hasTaps = reads.Overlaps(selection.Native.Keys);
+        Placement? reference = null;
         Exception? failure = null;
+        if (hasTaps)
+        {
+            try
+            {
+                reference = Place(selection, live, reads, RoutingGeometry.Standard with { SeparateComponents = separateComponents },
+                    null, allowAdjacentOutputs: false, out _);
+            }
+            catch (Exception error) when (error is RoutingException or MapLayoutException)
+            {
+                failure = error;
+            }
+        }
+
+        var best = reference;
         RoutingGeometry[] geometries = [RoutingGeometry.Tight, RoutingGeometry.Dense, RoutingGeometry.Compact, RoutingGeometry.Standard];
         foreach (var preset in geometries)
         {
@@ -203,6 +190,8 @@ internal sealed class MapCompiler(IrProgram program)
             try
             {
                 Placement? candidate = PlaceWithAdjacentOutputs(selection, live, reads, geometry, null);
+                if (hasTaps)
+                    reference ??= candidate;
                 if (reference is not null && reference.TapLatencies.Any(tap => candidate.TapLatencies[tap.Key] != tap.Value))
                     candidate = PlaceWithTapTiming(selection, live, reads, geometry, reference, candidate);
                 if (candidate is not null && (best is null || candidate.IsSmallerThan(best)))
@@ -283,20 +272,29 @@ internal sealed class MapCompiler(IrProgram program)
 
         Port[] inputs = [.. program.Ports.Where(port => port.Symbol.Kind == SymbolKind.Input)];
         Port[] outputs = [.. program.Ports.Where(port => port.Symbol.Kind == SymbolKind.Output)];
-        var positions = PlaceFixedPorts(layout, inputs, outputs);
+        var positions = PlaceFixedPorts(layout, inputs, outputs, reads);
         HashSet<int> rails = [with(inputs.Where(port => port.Anchor.HasValue).SelectMany(port => positions[port.Symbol]).Select(position => position.Y))];
         foreach (var port in inputs.Where(port => port.Anchor is null))
         {
+            if (port.Keys is not null)
+                continue;
             var anchor = Layout.Find(0, 0, position => CanPlaceInput(layout, rails, position, port.Symbol.Type.Width), geometry.InputPitch);
             PlaceInput(layout, positions, port, anchor);
             rails.UnionWith(positions[port.Symbol].Select(position => position.Y));
         }
+        PlaceUnanchoredKeyboardGroups(layout, positions, inputs.Where(port => port.Anchor is null && port.Keys is not null), geometry.InputPitch);
 
         var exports = script.Where(binding => binding.Symbol.Kind == SymbolKind.Output).Select(binding => binding.Symbol)
             .Concat(graph.Inputs.Where(pair => sourceIds.Contains(pair.Value) && pair.Key.Symbol.Kind != SymbolKind.Input).Select(pair => pair.Key.Symbol))
             .Distinct().OrderBy(variable => variable.Id).ToArray();
         var exportIndices = exports.Select((symbol, index) => (symbol, index)).ToDictionary(entry => entry.symbol, entry => entry.index);
         List<ScriptEmitter.OutputLane> directDrivers = [];
+        HashSet<Variable> tapInputs = [];
+        foreach (var port in inputs)
+        {
+            if (port.Tap)
+                tapInputs.Add(port.Symbol);
+        }
 
         Dictionary<int, Tile> driven = [];
         foreach (var ((symbol, lane), id) in graph.Inputs)
@@ -305,7 +303,10 @@ internal sealed class MapCompiler(IrProgram program)
                 continue;
             if (symbol.Kind == SymbolKind.Input)
             {
-                driven.Add(id, layout[positions[symbol][lane]]);
+                var producer = layout[positions[symbol][lane]];
+                if (tapInputs.Contains(symbol) && producer.Type is 4 or 9 or 30)
+                    throw new MapLayoutException($"Input tap '{symbol.Name}' at ({producer.Position.X}, {producer.Position.Y}) cannot route this tile natively. Tap a detector relay or read it from script.");
+                driven.Add(id, producer);
             }
             else
             {
@@ -416,7 +417,7 @@ internal sealed class MapCompiler(IrProgram program)
             var binding = nativeOutputs.Concat(taps).FirstOrDefault(symbol => positions[symbol].Contains(sink));
             if (binding is null)
                 throw;
-            throw new MapLayoutException($"Cannot route native circuit. {error.Message}", retryBackend: true, nativeBinding: binding);
+            throw new MapLayoutException($"Cannot route native binding '{binding.Name}'. {error.Message}");
         }
         foreach (var tile in route.Tiles)
             layout.Add(tile);
@@ -435,8 +436,6 @@ internal sealed class MapCompiler(IrProgram program)
             };
         }
         var screenCells = pixels.Select(pixel => pixel.Position).ToHashSet();
-        layout.CheckManualInteractions(program.ManualTiles, screenCells, [.. driven.Values.Select(tile => tile.Position)]);
-        CheckKeyboardGroupRouting(layout, inputs, positions, driven.Values);
         if (screenCells.Count > 0 && layout.Tiles.Any(tile => !screenCells.Contains(tile.Position) &&
             TileCatalog.Destinations(tile).Any(screenCells.Contains)))
             throw new RoutingException("Physical wiring intersects the screen.");
@@ -452,12 +451,21 @@ internal sealed class MapCompiler(IrProgram program)
                 PlaceController(layout, script, samples, exports, groups);
             }
             var replacements = BatchOutputDrivers(layout, directDrivers);
+            layout.PlaceUnanchored(program.UnanchoredTiles);
+            if (program.StartupCamera is { } camera)
+                layout.PlaceStartupCamera(Payload(ScriptEmitter.EmitStartupCamera(camera)));
+            HashSet<Position> routedInputs = [];
+            foreach (var tile in driven.Values)
+                routedInputs.Add(tile.Position);
+            layout.CheckManualInteractions(program.ManualTiles, screenCells, routedInputs);
+            CheckKeyboardGroupRouting(layout, inputs, positions, driven.Values);
+            CheckButtonInputs(layout, inputs, positions, routedInputs);
             tiles = [.. layout.Tiles.Select(tile => replacements.GetValueOrDefault(tile.Position, tile))
                 .OrderBy(tile => tile.Position.Y).ThenBy(tile => tile.Position.X)];
             if (MapCodec.LevelLimitError(tiles) is { } limitError)
-                throw new MapLayoutException(limitError, retryBackend: true);
+                throw new MapLayoutException(limitError);
         }
-        catch (MapLayoutException) when (groups.Count > 0)
+        catch (Exception error) when (groups.Count > 0 && error is MapLayoutException or RoutingException)
         {
             // Leave the payload capacity to the level and assets before adding optional gates.
             return Place(selection, live, reads, geometry, timing, allowAdjacentOutputs, out placedAdjacentOutput, groupKeys: false);
@@ -472,6 +480,24 @@ internal sealed class MapCompiler(IrProgram program)
         Variable[] exports, IReadOnlyList<ScriptEmitter.BufferedKeyGroup> groups)
     {
         var position = layout.FindController(manualPositions);
+        // Routing candidates can leave every controller input at the same
+        // coordinates. Reuse its payloads and still place them on this layout.
+        if (lastController is not { } controller || !controller.Matches(script, samples, exports, groups))
+            lastController = controller = new(script, samples, exports, groups, BuildControllerPayloads(script, samples, exports, groups));
+
+        using var available = layout.DataTilePositions(position).GetEnumerator();
+        layout.Add(new Tile(position, ScriptBlock, Payload: controller.Payloads[0]));
+        foreach (var payload in controller.Payloads.AsSpan(1))
+        {
+            if (!available.MoveNext())
+                throw new MapLayoutException("The generated script tiles do not fit in the map layout.");
+            layout.Add(new Tile(available.Current, ScriptBlock, Payload: payload));
+        }
+    }
+
+    private byte[][] BuildControllerPayloads(IReadOnlyList<Binding> script, IReadOnlyDictionary<Variable, Position[]> samples,
+        Variable[] exports, IReadOnlyList<ScriptEmitter.BufferedKeyGroup> groups)
+    {
         var emitter = new ScriptEmitter(program);
         var source = emitter.EmitController(script, samples, exports, groups);
         if (Encoding.UTF8.GetByteCount(source) > ushort.MaxValue)
@@ -482,13 +508,37 @@ internal sealed class MapCompiler(IrProgram program)
         var scripts = Encoding.UTF8.GetByteCount(source) <= ushort.MaxValue
             ? [source]
             : ScriptEmitter.SplitController(source, emitter.UsesMouse);
-        using var available = layout.DataTilePositions(position).GetEnumerator();
-        layout.Add(new Tile(position, ScriptBlock, Payload: Payload(scripts[0])));
-        foreach (var scriptTile in scripts.Skip(1).Concat(emitter.EmitDataTiles()))
+        List<byte[]> payloads = [with(scripts.Count)];
+        foreach (var scriptTile in scripts)
+            payloads.Add(Payload(scriptTile));
+        foreach (var dataTile in emitter.EmitDataTiles())
+            payloads.Add(Payload(dataTile));
+        return [.. payloads];
+    }
+
+    private sealed record ControllerPayloads(IReadOnlyList<Binding> Script, IReadOnlyDictionary<Variable, Position[]> Samples,
+        Variable[] Exports, IReadOnlyList<ScriptEmitter.BufferedKeyGroup> Groups, byte[][] Payloads)
+    {
+        public bool Matches(IReadOnlyList<Binding> script, IReadOnlyDictionary<Variable, Position[]> samples,
+            Variable[] exports, IReadOnlyList<ScriptEmitter.BufferedKeyGroup> groups)
         {
-            if (!available.MoveNext())
-                throw new MapLayoutException("The generated script tiles do not fit in the map layout.");
-            layout.Add(new Tile(available.Current, ScriptBlock, Payload: Payload(scriptTile)));
+            if (!ReferenceEquals(Script, script) || !Exports.AsSpan().SequenceEqual(exports) ||
+                Samples.Count != samples.Count || Groups.Count != groups.Count)
+                return false;
+
+            foreach (var (symbol, previousPositions) in Samples)
+                if (!samples.TryGetValue(symbol, out var positions) || !previousPositions.AsSpan().SequenceEqual(positions))
+                    return false;
+
+            for (var index = 0; index < groups.Count; index++)
+            {
+                var previous = Groups[index];
+                var current = groups[index];
+                if (previous.Hub != current.Hub || previous.CombinedKey != current.CombinedKey ||
+                    !previous.Keys.AsSpan().SequenceEqual(current.Keys))
+                    return false;
+            }
+            return true;
         }
     }
 
@@ -643,35 +693,31 @@ internal sealed class MapCompiler(IrProgram program)
         return pixels;
     }
 
-    private Dictionary<Variable, Position[]> PlaceFixedPorts(Layout layout, Port[] inputs, Port[] outputs)
+    private Dictionary<Variable, Position[]> PlaceFixedPorts(Layout layout, Port[] inputs, Port[] outputs,
+        IReadOnlySet<Variable> reads)
     {
         Dictionary<Variable, Position[]> positions = [];
-        foreach (var port in inputs.Where(port => port.Anchor.HasValue))
+        foreach (var port in inputs)
         {
-            var anchor = port.Anchor!.Value;
+            if (port.Anchor is not { } anchor)
+                continue;
             if (port.Tap)
             {
                 var lanes = new Position[port.Symbol.Type.Width];
+                var sampled = reads.Contains(port.Symbol);
                 for (var lane = 0; lane < lanes.Length; lane++)
                 {
                     var position = anchor + new Position(0, lane * (port.TapPitch ?? RailSpacing));
                     if (!manualPositions.Contains(position))
                         throw new MapLayoutException($"Input tap '{port.Symbol.Name}' requires a placed tile at ({position.X}, {position.Y}).");
+                    if (sampled && layout[position].Type is Button or Key)
+                        throw new MapLayoutException($"Input tap '{port.Symbol.Name}' at ({position.X}, {position.Y}) cannot sample a button or Key tile in script. Tap its receiving arrow or declare an ordinary input port.");
                     lanes[lane] = position;
                 }
                 positions.Add(port.Symbol, lanes);
             }
             else if (port.Keys is { } keys)
-            {
-                // Same key-to-gate depth as an ordinary key sampler.
-                for (var i = 0; i < keys.KeyIds.Length; i++)
-                {
-                    var (offset, facing) = KeyNeighbors[i];
-                    layout.Add(new Tile(anchor + offset, Key, facing, Extra: keys.KeyIds[i]));
-                }
-                layout.Add(new Tile(anchor, keys.Exclusive ? Xor : BlueArrow, Right));
-                positions.Add(port.Symbol, [anchor]);
-            }
+                PlaceKeyboardGroup(layout, positions, port, anchor, keys);
             else
                 PlaceInput(layout, positions, port, anchor);
         }
@@ -679,6 +725,60 @@ internal sealed class MapCompiler(IrProgram program)
             PlaceOutput(layout, positions, port.Symbol, port.Anchor!.Value, port.Forward, port.LampStyle,
                 port.OutputPitch ?? RailSpacing);
         return positions;
+    }
+
+    private static void PlaceUnanchoredKeyboardGroups(Layout layout, Dictionary<Variable, Position[]> positions,
+        IEnumerable<Port> ports, int pitch)
+    {
+        var receiving = layout.Tiles.SelectMany(TileCatalog.Destinations).ToHashSet();
+        foreach (var port in ports)
+        {
+            var keys = port.Keys!;
+            var anchor = Layout.Find(0, 0, position => CanPlaceKeyboardGroup(layout, receiving, position, keys), pitch);
+            var tiles = PlaceKeyboardGroup(layout, positions, port, anchor, keys);
+            receiving.UnionWith(tiles.SelectMany(TileCatalog.Destinations));
+        }
+    }
+
+    private static bool CanPlaceKeyboardGroup(Layout layout, IReadOnlySet<Position> receiving, Position anchor, KeyboardGroup keys)
+    {
+        var tiles = KeyboardGroupTiles(anchor, keys);
+        if (tiles.Any(tile => !layout.IsFree(tile.Position) || receiving.Contains(tile.Position) || layout.IsSensed(tile.Position)))
+            return false;
+        foreach (var tile in tiles)
+        {
+            foreach (var destination in TileCatalog.Destinations(tile))
+            {
+                if (tiles.Any(candidate => candidate.Position == destination))
+                    continue;
+                if (!layout.IsFree(destination) || receiving.Contains(destination))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private static Tile[] PlaceKeyboardGroup(Layout layout, Dictionary<Variable, Position[]> positions, Port port,
+        Position anchor, KeyboardGroup keys)
+    {
+        var tiles = KeyboardGroupTiles(anchor, keys);
+        foreach (var tile in tiles)
+            layout.Add(tile);
+        positions.Add(port.Symbol, [anchor]);
+        return tiles;
+    }
+
+    private static Tile[] KeyboardGroupTiles(Position anchor, KeyboardGroup keys)
+    {
+        // Same key-to-gate depth as an ordinary key sampler.
+        var tiles = new Tile[keys.KeyIds.Length + 1];
+        for (var i = 0; i < keys.KeyIds.Length; i++)
+        {
+            var (offset, facing) = KeyNeighbors[i];
+            tiles[i] = new Tile(anchor + offset, Key, facing, Extra: keys.KeyIds[i]);
+        }
+        tiles[^1] = new Tile(anchor, keys.Exclusive ? Xor : BlueArrow, Right);
+        return tiles;
     }
 
     private static void CheckKeyboardGroupRouting(Layout layout, Port[] inputs, Dictionary<Variable, Position[]> positions,
@@ -701,10 +801,47 @@ internal sealed class MapCompiler(IrProgram program)
         }
     }
 
+    private static void CheckButtonInputs(Layout layout, Port[] inputs, Dictionary<Variable, Position[]> positions,
+        IReadOnlySet<Position> routedInputs)
+    {
+        Dictionary<Position, Position> buttonByReceiver = [];
+        foreach (var port in inputs)
+        {
+            if (port.Tap || port.Keys is not null)
+                continue;
+
+            foreach (var holding in positions[port.Symbol])
+            {
+                var button = holding + new Position(-1, 0);
+                buttonByReceiver.Add(button, button);
+                buttonByReceiver.Add(holding, button);
+                var exit = holding + new Position(1, 0);
+                // A compiler-generated Script Source writes its own signal on
+                // each callback. Batching already excludes drivers with inputs.
+                if (!routedInputs.Contains(holding) && exit.FitsMap && !layout.IsFree(exit) &&
+                    layout[exit] is not { Type: ScriptSource, Payload: not null })
+                    throw new RoutingException($"Input '{port.Symbol.Name}' has an unintended output at ({exit.X}, {exit.Y}).");
+            }
+        }
+
+        if (buttonByReceiver.Count == 0)
+            return;
+
+        foreach (var tile in layout.Tiles)
+        {
+            foreach (var target in TileCatalog.Destinations(tile))
+            {
+                if (buttonByReceiver.TryGetValue(target, out var button) && tile.Position != button)
+                    throw new RoutingException($"Input at ({button.X}, {button.Y}) has an unintended connection from ({tile.Position.X}, {tile.Position.Y}).");
+            }
+        }
+    }
+
     private static bool CanPlaceInput(Layout layout, HashSet<int> rails, Position anchor, int width) =>
         Enumerable.Range(0, width).Select(index => anchor + new Position(0, index * RailSpacing))
             .All(position => !rails.Contains(position.Y) && layout.IsFree(position) &&
-                layout.IsFree(position + new Position(1, 0)) && layout.IsFree(position + new Position(2, 0)));
+                !layout.IsSensed(position) && layout.IsFree(position + new Position(1, 0)) &&
+                !layout.IsSensed(position + new Position(1, 0)) && layout.IsFree(position + new Position(2, 0)));
 
     private static void PlaceInput(Layout layout, Dictionary<Variable, Position[]> positions, Port port, Position anchor)
     {
@@ -740,7 +877,7 @@ internal sealed class MapCompiler(IrProgram program)
         foreach (var (offset, rotation) in candidates)
         {
             var position = lamp + offset;
-            if (layout.IsFree(position) && !destinations.Contains(position))
+            if (layout.IsFree(position) && !layout.IsSensed(position) && !destinations.Contains(position))
                 return (position, rotation);
         }
         throw new MapLayoutException($"No free cell beside output lamp ({lamp.X}, {lamp.Y}) for its scripted Source.");
@@ -767,8 +904,6 @@ internal sealed class MapCompiler(IrProgram program)
             var symbol = binding.Symbol;
             var circuit = selection.Native.ContainsKey(symbol);
             report.Append(symbol.Name).Append("  ").Append(circuit ? "circuit" : "script");
-            if (!circuit && fallback.TryGetValue(symbol, out var why) && binding.Backend == Backend.Auto)
-                report.Append("  (").Append(why).Append(')');
             if (positions.TryGetValue(symbol, out var lamps))
             {
                 var latency = lamps.Select(position => route.OutputLatency.GetValueOrDefault(position)).Max();
@@ -806,10 +941,122 @@ internal sealed class MapCompiler(IrProgram program)
     {
         private readonly Dictionary<Position, Tile> occupied = [];
         private readonly List<Tile> tiles = [];
+        private readonly HashSet<int> transmissionRows = [];
+        private readonly HashSet<int> transmissionColumns = [];
+        private readonly HashSet<Position> sensedCells = [];
         public IReadOnlyList<Tile> Tiles => tiles;
         public Tile this[Position position] => occupied[position];
 
         public bool IsFree(Position position) => position.FitsMap && !occupied.ContainsKey(position);
+        public bool IsSensed(Position position) => sensedCells.Contains(position);
+
+        public void PlaceStartupCamera(byte[] payload) =>
+            Add(new Tile(FindIsolatedCell(IncomingDestinations()), ScriptBlock, Payload: payload));
+
+        private Position FindIsolatedCell(IReadOnlySet<Position> receiving)
+        {
+            List<int> triedColumns = [];
+            using var remainingColumns = NearbyCoordinates().GetEnumerator();
+            foreach (var y in NearbyCoordinates())
+            {
+                if (transmissionRows.Contains(y))
+                    continue;
+
+                foreach (var x in triedColumns)
+                {
+                    var position = new Position(x, y);
+                    if (IsFree(position) && !receiving.Contains(position))
+                        return position;
+                }
+
+                // Cache only eligible columns as needed. Empty transmitter
+                // rows and columns require no cell-by-cell search.
+                while (remainingColumns.MoveNext())
+                {
+                    var x = remainingColumns.Current;
+                    if (transmissionColumns.Contains(x))
+                        continue;
+                    triedColumns.Add(x);
+                    var position = new Position(x, y);
+                    if (IsFree(position) && !receiving.Contains(position))
+                        return position;
+                }
+
+                if (triedColumns.Count == 0)
+                    break;
+            }
+
+            throw new MapLayoutException("No isolated location outside existing signal paths.");
+        }
+
+        private static IEnumerable<int> NearbyCoordinates()
+        {
+            yield return 0;
+            int limit = Math.Max(-Position.MinimumCoordinate, Position.MaximumCoordinate);
+            for (var distance = 1; distance <= limit; distance++)
+            {
+                if (distance <= Position.MaximumCoordinate)
+                    yield return distance;
+                if (-distance >= Position.MinimumCoordinate)
+                    yield return -distance;
+            }
+        }
+
+        public void PlaceUnanchored(IReadOnlyList<Tile> requested)
+        {
+            if (requested.Count == 0) return;
+            // These declarations specify no connections. Keep both incoming
+            // and outgoing signals clear of the routed circuit and each other.
+            var receiving = IncomingDestinations();
+            var origin = transmissionRows.Count == 0 && transmissionColumns.Count == 0
+                ? default
+                : FindIsolatedCell(receiving);
+            using var candidates = DataTilePositions(origin, receiving).GetEnumerator();
+            foreach (var template in requested)
+            {
+                while (true)
+                {
+                    if (!candidates.MoveNext())
+                        throw new MapLayoutException("No free location for an unanchored tile.");
+                    var tile = template with { Position = candidates.Current };
+                    if (TileCatalog.Destinations(tile).Any(occupied.ContainsKey))
+                        continue;
+                    var suppression = TileCatalog.SuppressionTarget(tile);
+                    if (suppression is { } target && occupied.ContainsKey(target))
+                        continue;
+                    var sensed = TileCatalog.SensedCell(tile);
+                    if (sensed is { } read && occupied.ContainsKey(read))
+                        continue;
+                    if (tile.Type == 30 && HasTransmissionReceiver(tile))
+                        continue;
+                    Add(tile);
+                    receiving.UnionWith(TileCatalog.Destinations(tile));
+                    if (suppression is { } blocked)
+                        receiving.Add(blocked);
+                    if (sensed is { } watched)
+                        receiving.Add(watched);
+                    break;
+                }
+            }
+        }
+
+        private bool HasTransmissionReceiver(Tile tile)
+        {
+            var origin = tile.Position;
+            foreach (var position in occupied.Keys)
+            {
+                var ahead = tile.Rotation switch
+                {
+                    Up => position.X == origin.X && position.Y < origin.Y,
+                    Right => position.Y == origin.Y && position.X > origin.X,
+                    Down => position.X == origin.X && position.Y > origin.Y,
+                    _ => position.Y == origin.Y && position.X < origin.X
+                };
+                if (ahead)
+                    return true;
+            }
+            return false;
+        }
 
         public void Add(Tile tile)
         {
@@ -818,6 +1065,15 @@ internal sealed class MapCompiler(IrProgram program)
             if (!occupied.TryAdd(tile.Position, tile))
                 throw new MapLayoutException($"Tiles overlap at ({tile.Position.X}, {tile.Position.Y}).");
             tiles.Add(tile);
+            if (TileCatalog.SensedCell(tile) is { } sensed)
+                sensedCells.Add(sensed);
+            if (tile.Type == 30)
+            {
+                if (tile.Rotation is Up or Down)
+                    transmissionColumns.Add(tile.Position.X);
+                else
+                    transmissionRows.Add(tile.Position.Y);
+            }
         }
 
         public static Position Find(int x, int y, Func<Position, bool> available, int pitch = RailSpacing)
@@ -853,8 +1109,8 @@ internal sealed class MapCompiler(IrProgram program)
         public Position FindController(IReadOnlySet<Position> manualPositions)
         {
             var bounds = Bounds(manualPositions);
-            var receivingCells = tiles.SelectMany(TileCatalog.Destinations).ToHashSet();
-            bool IsQuiet(Position position) => IsFree(position) && !receivingCells.Contains(position);
+            var receivingCells = IncomingDestinations();
+            bool IsQuiet(Position position) => IsFree(position) && !receivingCells.Contains(position) && !InTransmissionLane(position);
 
             for (var y = bounds.Top; y <= Math.Min(bounds.Bottom, bounds.Top + 8); y++)
             {
@@ -876,14 +1132,33 @@ internal sealed class MapCompiler(IrProgram program)
                     return available;
             }
 
+            if (transmissionRows.Count > 0 || transmissionColumns.Count > 0)
+                return FindIsolatedCell(receivingCells);
+
             var left = occupied.Keys.Select(position => position.X).DefaultIfEmpty(0).Min();
             var start = left >= Position.MinimumCoordinate + 8 ? left - 8 : 0;
             return Find(start, -8, IsQuiet);
         }
 
-        public IEnumerable<Position> DataTilePositions(Position controller)
+        public IEnumerable<Position> DataTilePositions(Position controller) => DataTilePositions(controller, IncomingDestinations());
+
+        private HashSet<Position> IncomingDestinations()
         {
-            var receivingCells = tiles.SelectMany(TileCatalog.Destinations).ToHashSet();
+            HashSet<Position> receiving = [with(sensedCells)];
+            foreach (var tile in tiles)
+            {
+                receiving.UnionWith(TileCatalog.Destinations(tile));
+                if (TileCatalog.SuppressionTarget(tile) is { } blocked)
+                    receiving.Add(blocked);
+            }
+            return receiving;
+        }
+
+        private bool InTransmissionLane(Position position) =>
+            transmissionRows.Contains(position.Y) || transmissionColumns.Contains(position.X);
+
+        private IEnumerable<Position> DataTilePositions(Position controller, IReadOnlySet<Position> receivingCells)
+        {
             var maximumRadius = Math.Max(Math.Max(controller.X, controller.Y) - Position.MinimumCoordinate,
                 Position.MaximumCoordinate - Math.Min(controller.X, controller.Y));
             for (var radius = 1; radius <= maximumRadius; radius++)
@@ -891,23 +1166,48 @@ internal sealed class MapCompiler(IrProgram program)
                 for (var x = -radius; x <= radius; x++)
                 {
                     var top = controller + new Position(x, -radius);
-                    if (IsFree(top) && !receivingCells.Contains(top)) yield return top;
+                    if (IsFree(top) && !receivingCells.Contains(top) && !InTransmissionLane(top)) yield return top;
                     var bottom = controller + new Position(x, radius);
-                    if (IsFree(bottom) && !receivingCells.Contains(bottom)) yield return bottom;
+                    if (IsFree(bottom) && !receivingCells.Contains(bottom) && !InTransmissionLane(bottom)) yield return bottom;
                 }
                 for (var y = -radius + 1; y < radius; y++)
                 {
                     var left = controller + new Position(-radius, y);
-                    if (IsFree(left) && !receivingCells.Contains(left)) yield return left;
+                    if (IsFree(left) && !receivingCells.Contains(left) && !InTransmissionLane(left)) yield return left;
                     var right = controller + new Position(radius, y);
-                    if (IsFree(right) && !receivingCells.Contains(right)) yield return right;
+                    if (IsFree(right) && !receivingCells.Contains(right) && !InTransmissionLane(right)) yield return right;
                 }
             }
         }
 
         public void CheckManualInteractions(IReadOnlyList<Tile> manual, HashSet<Position> screenCells, HashSet<Position> routedInputs)
         {
-            var fixedPositions = manual.Select(tile => tile.Position).ToHashSet();
+            const byte transmitter = 30;
+            HashSet<Position> fixedPositions = [];
+            Dictionary<(bool Vertical, int Across), List<int>> transmissionLanes = [];
+            foreach (var tile in manual)
+            {
+                fixedPositions.Add(tile.Position);
+                if (tile.Type == transmitter)
+                {
+                    var vertical = tile.Rotation is Up or Down;
+                    transmissionLanes.TryAdd((vertical, vertical ? tile.Position.X : tile.Position.Y), []);
+                }
+            }
+
+            if (transmissionLanes.Count > 0)
+            {
+                foreach (var position in occupied.Keys)
+                {
+                    if (transmissionLanes.TryGetValue((false, position.Y), out var row))
+                        row.Add(position.X);
+                    if (transmissionLanes.TryGetValue((true, position.X), out var column))
+                        column.Add(position.Y);
+                }
+                foreach (var lane in transmissionLanes.Values)
+                    lane.Sort();
+            }
+
             foreach (var tile in tiles)
             {
                 var isManual = fixedPositions.Contains(tile.Position);
@@ -915,12 +1215,41 @@ internal sealed class MapCompiler(IrProgram program)
                 var isForwardingOutput = tile.Type == ForwardingLamp && !isManual && !screenCells.Contains(tile.Position);
                 // The native router already checked every path from a declared tap.
                 var isRoutedTap = isManual && routedInputs.Contains(tile.Position);
-                var crossing = TileCatalog.Destinations(tile)
-                    .Where(destination => occupied.ContainsKey(destination) && (isManual || isForwardingOutput) != fixedPositions.Contains(destination) &&
-                        !(isRoutedTap && !screenCells.Contains(destination)))
-                    .Select(destination => (Position?)destination).FirstOrDefault();
-                if (crossing is { } target)
+
+                if (isManual && TileCatalog.SuppressionTarget(tile) is { } blocked &&
+                    occupied.ContainsKey(blocked) && !fixedPositions.Contains(blocked))
+                    throw new RoutingException($"Manual blocker at ({tile.Position.X}, {tile.Position.Y}) suppresses generated circuitry at ({blocked.X}, {blocked.Y}).");
+
+                if (isManual && TileCatalog.SensedCell(tile) is { } sensed &&
+                    occupied.TryGetValue(sensed, out var observed) && !fixedPositions.Contains(sensed) &&
+                    !(observed.Type == ForwardingLamp && !screenCells.Contains(sensed) &&
+                        TileCatalog.Destinations(observed).Contains(tile.Position)))
+                    throw new RoutingException($"Manual detector at ({tile.Position.X}, {tile.Position.Y}) senses generated circuitry at ({sensed.X}, {sensed.Y}).");
+
+                if (isManual && tile.Type == transmitter)
                 {
+                    // A transmission travels across empty cells until the first occupied cell.
+                    var vertical = tile.Rotation is Up or Down;
+                    var lane = transmissionLanes[(vertical, vertical ? tile.Position.X : tile.Position.Y)];
+                    var origin = vertical ? tile.Position.Y : tile.Position.X;
+                    var step = tile.Rotation is Up or Left ? -1 : 1;
+                    var receiver = lane.BinarySearch(origin) + step;
+                    if ((uint)receiver < (uint)lane.Count)
+                    {
+                        Position target = vertical ? new(tile.Position.X, lane[receiver]) : new(lane[receiver], tile.Position.Y);
+                        CheckDestination(target);
+                    }
+                    continue;
+                }
+
+                foreach (var target in TileCatalog.Destinations(tile))
+                    CheckDestination(target);
+
+                void CheckDestination(Position target)
+                {
+                    if (!occupied.ContainsKey(target) || (isManual || isForwardingOutput) == fixedPositions.Contains(target) ||
+                        (isRoutedTap && !screenCells.Contains(target)))
+                        return;
                     if (isForwardingOutput)
                         throw new RoutingException($"Forwarding output ({tile.Position.X}, {tile.Position.Y}) points into generated circuitry at ({target.X}, {target.Y}).");
                     throw new RoutingException($"Manual tile intersects generated circuitry between ({tile.Position.X}, {tile.Position.Y}) and ({target.X}, {target.Y}).");
@@ -932,8 +1261,4 @@ internal sealed class MapCompiler(IrProgram program)
 }
 
 [SuppressMessage("Design", "S3871", Justification = "The public compiler entry points convert this exception to a diagnostic.")]
-internal sealed class MapLayoutException(string message, bool retryBackend = false, Variable? nativeBinding = null) : Exception(message)
-{
-    public bool RetryBackend { get; } = retryBackend;
-    public Variable? NativeBinding { get; } = nativeBinding;
-}
+internal sealed class MapLayoutException(string message) : Exception(message);

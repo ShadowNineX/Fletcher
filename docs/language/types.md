@@ -18,6 +18,8 @@ Fletcher checks types before it generates arrows or scripts. Assignments, argume
 
 ## Numbers and conversions
 
+A `bit` is one Boolean signal. On the arrow backend a `bits<4>` port has four physical lanes carrying one unsigned value from 0 to 15. Use `value[0]` when you need the lowest lane as a Boolean.
+
 `int` arithmetic wraps to 32 bits. Arithmetic on `bits<N>` wraps to its width. Division truncates toward zero. A shift count uses the low five bits of its `int` value. Right shifts of `int` preserve the sign. Right shifts of `bits<N>` fill with zeroes.
 
 The width in `bits<N>` and the length in `[N]T` are integer literals or named constants, including exported constants from a package. Lengths may be zero. A literal or untyped constant can adapt to a compatible numeric type when its value fits. For example, `var count bits<4> = 7` works while the value of an `int` local uses `bits<4>(value)`. An explicit conversion to `bits<N>` keeps the low `N` bits.

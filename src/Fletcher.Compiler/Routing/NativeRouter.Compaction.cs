@@ -25,7 +25,7 @@ internal static partial class NativeRouter
         var incoming = CountIncoming(occupied);
         foreach (var bus in buses)
         {
-            var last = new Position(bus.Consumers.Max(consumer => consumer.Target.X), bus.Start.Y);
+            var last = new Position(bus.EndX, bus.Start.Y);
             var wall = last + new Position(1, 0);
             if (incoming.GetValueOrDefault(wall) == 1 && occupied[last] is { Type: LSplitter, Rotation: Right, Flip: false })
             {

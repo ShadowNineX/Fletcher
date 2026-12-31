@@ -6,7 +6,7 @@ using Fletcher.Compiler.Syntax;
 
 namespace Fletcher.Compiler.Semantics;
 
-internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> units, FileImports? imports)
+internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> units, FileImports? imports, CancellationToken cancellationToken = default)
 {
     private sealed class Scope(Scope? parent = null)
     {
@@ -45,6 +45,7 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
     private readonly Dictionary<int, DataType> bitVectors = [];
     private readonly Dictionary<(int Length, DataType Element), DataType> arrays = [];
     private readonly List<Specialization> specializations = [];
+    private readonly Dictionary<FunctionDeclarationSyntax, List<Specialization>> specializationsByDeclaration = [];
     private readonly Dictionary<DataType, Dictionary<string, Function>> methods = [];
     private readonly Dictionary<DataType, int> tags = [];
     private readonly Dictionary<string, DataType> noTypeArguments = [with(StringComparer.Ordinal)];
@@ -131,15 +132,11 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
 
         var scope = new Scope();
         var placementScope = new Scope();
-        var defaultBackend = FileOf(map).Syntax.DefaultBackend switch
-        {
-            BackendKind.Circuit => Backend.Circuit,
-            BackendKind.Script => Backend.Script,
-            _ => Backend.Auto
-        };
+        var fileBackend = FileOf(map).Syntax.DefaultBackend;
         var members = map.Members.SelectMany(member => member is BackendBlockSyntax block
             ? block.Members.Select(nested => new Member(nested, block.Kind == BackendKind.Circuit ? Backend.Circuit : Backend.Script))
-            : [new Member(member, defaultBackend)]).ToArray();
+            : [new Member(member, fileBackend == BackendKind.Script ||
+                fileBackend is null && member is WireDeclarationSyntax { Published: true } ? Backend.Script : Backend.Circuit)]).ToArray();
         Dictionary<MapMemberSyntax, Variable> symbols = [];
         List<Port> ports = [];
 
@@ -182,6 +179,8 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
         List<Tile> tiles = [];
         BoundBlock? tick = null;
         BoundBlock? hostTick = null;
+        LevelSettings? levelSettings = null;
+        CameraDeclarationSyntax? cameraDeclaration = null;
         foreach (var (member, backend) in members)
         {
             if (symbols.TryGetValue(member, out var symbol))
@@ -224,12 +223,25 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
                 case TickBlockSyntax step:
                     Error(step, "A map can declare one tick block.");
                     break;
-                case PlaceDeclarationSyntax or MacroExpansionSyntax:
+                case SettingsDeclarationSyntax settings when levelSettings is null:
+                    levelSettings = BindLevelSettings(settings);
+                    break;
+                case SettingsDeclarationSyntax settings:
+                    Error(settings, "A map can declare one settings block.");
+                    break;
+                case CameraDeclarationSyntax camera when cameraDeclaration is null:
+                    cameraDeclaration = camera;
+                    break;
+                case CameraDeclarationSyntax camera:
+                    Error(camera, "A map can declare one camera block.");
+                    break;
+                case PlaceDeclarationSyntax or MacroExpansionSyntax or LayoutForSyntax or LayoutIfSyntax:
                     BindPlacement(member, placementScope, tiles);
                     break;
             }
         }
 
+        var startupCamera = cameraDeclaration is null ? null : BindStartupCamera(cameraDeclaration);
         BoundTest[] boundTests = [];
         if (tests is not null)
         {
@@ -260,9 +272,12 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
         }
         return new IrProgram(map.Name, ports, OrderBindings(map, bindings), registers, tiles, screen, tick, methods, tags)
         {
+            UnanchoredTiles = unanchoredTiles,
             Functions = [.. specializations.Select(specialization => specialization.Function)],
             Tests = boundTests,
-            HostTick = hostTick
+            HostTick = hostTick,
+            LevelSettings = levelSettings,
+            StartupCamera = startupCamera
         };
 
         bool DeclareTopLevel(string name, SyntaxNode location)
@@ -437,14 +452,38 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
             (int)(RequireConstant(BindAs(position.Y, scope, noTypeArguments, DataType.Int), position.Y)?.Value ?? 0));
     }
 
+    private readonly List<Tile> unanchoredTiles = [];
+    private readonly HashSet<Position> placedPositions = [];
+    private long placementBytes;
+
     private Tile? BindTile(PlaceDeclarationSyntax placement, Scope scope)
     {
-        var position = BindPosition(placement.Position, scope);
+        var position = placement.Position is { } anchor ? BindPosition(anchor, scope) : default;
         var options = BindOptions(placement.Options, scope);
         byte rotation = placement.Facing switch { null or "up" => 0, "right" => 1, "down" => 2, "left" => 3, _ => 255 };
         try
         {
-            return TileCatalog.Create(placement.Kind, position, rotation, placement.Flipped, options);
+            var tile = TileCatalog.Create(placement.Kind, position, rotation, placement.Flipped, options);
+            // Chunk and group headers depend on the final layout. Even without
+            // those headers, these tile records must fit the game's Level body.
+            placementBytes += MapCodec.TileBodyBytes(tile);
+            if (placementBytes > MapCodec.MaximumLevelBytes)
+            {
+                Error(placement, "The placed tile records exceed the expanded Level size. The game allows at most 16 MiB.");
+                return null;
+            }
+            if (placement.Position is not null)
+            {
+                if (!position.FitsMap)
+                    Error(placement, $"Tile coordinate ({position.X}, {position.Y}) is outside the v5 map range.");
+                else if (!placedPositions.Add(position))
+                    Error(placement, $"Tiles overlap at ({position.X}, {position.Y}).");
+                else
+                    return tile;
+                return null;
+            }
+            unanchoredTiles.Add(tile);
+            return null;
         }
         catch (ArgumentException error)
         {
@@ -464,6 +503,36 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
                 Error(option, $"Tile option '{option.Name}' is already set.");
         }
         return values;
+    }
+
+    private LevelSettings BindLevelSettings(SettingsDeclarationSyntax settings)
+    {
+        var scope = new Scope();
+        HashSet<string> names = [with(StringComparer.Ordinal)];
+        bool? showProgress = null, allArrows = null, predictSignals = null;
+        foreach (var option in settings.Options)
+        {
+            if (option.Name is not ("show_progress" or "all_arrows" or "predict_signals"))
+            {
+                Error(option, $"Unknown level setting '{option.Name}'.");
+                continue;
+            }
+            if (!names.Add(option.Name))
+            {
+                Error(option, $"Level setting '{option.Name}' is already set.");
+                continue;
+            }
+            var value = RequireConstant(BindAs(option.Value, scope, noTypeArguments, DataType.Bit), option.Value);
+            if (value?.Value is not bool enabled)
+                continue;
+            switch (option.Name)
+            {
+                case "show_progress": showProgress = enabled; break;
+                case "all_arrows": allArrows = enabled; break;
+                case "predict_signals": predictSignals = enabled; break;
+            }
+        }
+        return new LevelSettings { ShowProgress = showProgress, AllArrows = allArrows, PredictSignals = predictSignals };
     }
 
     private (ushort? Key, bool Buffer, bool Tap, KeyboardGroup? Keys, int? TapPitch) BindInputOptions(InputDeclarationSyntax input, DataType type)
@@ -491,8 +560,8 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
         }
         if (options.TryGetValue("keys", out var keys))
         {
-            if (input.Position is null || type.Shape.Kind != TypeKind.Bit || options.ContainsKey("key") || options.ContainsKey("tap"))
-                Error(input, "A keyboard group requires an anchored bit port without a key or tap option.");
+            if (type.Shape.Kind != TypeKind.Bit || options.ContainsKey("key") || options.ContainsKey("tap"))
+                Error(input, "A keyboard group requires a bit port without a key or tap option.");
             var combine = options.GetValueOrDefault("combine", "or");
             if (combine is not ("or" or "xor"))
                 Error(input, "Input combine must be 'or' or 'xor'.");
@@ -588,7 +657,10 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
         options.TryAdd("bright", true);
         try
         {
-            return (forward, TileCatalog.Create("lamp", default, 0, false, options).Extra, pitch);
+            var style = TileCatalog.Create("lamp", default, 0, false, options).Extra;
+            if ((style & 15) == 0)
+                Error(output, "Output lamps require a nonwhite color to represent an active signal.");
+            return (forward, style, pitch);
         }
         catch (ArgumentException error)
         {
@@ -603,9 +675,9 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
         var size = BindPosition(syntax.Size);
         var options = BindOptions(syntax.Options);
         var style = options.Remove("style", out var value) ? value : "lamp";
-        if (style is not ("lamp" or "solid" or "arrows" or "rgb" or "rgb-lamps"))
+        if (style is not ("lamp" or "solid" or "arrows" or "rgb" or "rgb-lamps" or "rgb-tiles"))
         {
-            Error(syntax, "Screen style must be 'lamp', 'solid', 'arrows', 'rgb', or 'rgb-lamps'.");
+            Error(syntax, "Screen style must be 'lamp', 'solid', 'arrows', 'rgb', 'rgb-lamps', or 'rgb-tiles'.");
             return null;
         }
         if (size.X <= 0 || size.Y <= 0)
@@ -616,11 +688,13 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
         var arrowDisplay = style is "arrows";
         var rgbDisplay = style is "rgb";
         var rgbLamps = style is "rgb-lamps";
+        var rgbTiles = style is "rgb-tiles";
         var scale = style switch
         {
             "arrows" => Screen.ArrowDisplayScale,
             "rgb" => Screen.RgbDisplayScale,
             "rgb-lamps" => Screen.RgbLampScale,
+            "rgb-tiles" => Screen.RgbLampScale,
             _ => 1
         };
         if (options.Remove("scale", out var scaleOption))
@@ -645,6 +719,11 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
         if (rgbLamps && scale != Screen.RgbLampScale)
         {
             Error(syntax, $"An rgb-lamps screen requires scale = {Screen.RgbLampScale}.");
+            return null;
+        }
+        if (rgbTiles && scale != Screen.RgbLampScale)
+        {
+            Error(syntax, $"An rgb-tiles screen requires scale = {Screen.RgbLampScale}.");
             return null;
         }
         var endX = origin.X + (long)size.X * scale - 1;
@@ -710,7 +789,7 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
                     return null;
                 }
                 return FitScreen(new Screen(pixel with { Extra = Black }, size.X, size.Y, pixel.Extra, hold, slice, scale,
-                    arrowDisplay, sliceWork, rgbDisplay, rgbLamps));
+                    arrowDisplay, sliceWork, rgbDisplay, rgbLamps, rgbTiles));
             }
             options.TryAdd("bright", true);
             var lamp = TileCatalog.Create("lamp", origin, 0, false, options);
@@ -731,7 +810,7 @@ internal sealed partial class Binder(string path, IReadOnlyList<SourceUnit> unit
         Screen? FitScreen(Screen screen)
         {
             // The arrows layout uses four tile types and the RGB lamps use two.
-            var chunkBytes = screen.ArrowDisplay ? 13 : screen.RgbLamps ? 9 : 7;
+            var chunkBytes = screen.ArrowDisplay ? 13 : (screen.RgbLamps || screen.RgbTiles) ? 9 : 7;
             var bytes = 2 + chunkBytes * chunkColumns * chunkRows +
                 (long)screen.TileWidth * screen.TileHeight * MapCodec.TileBodyBytes(screen.Background);
             if (bytes <= MapCodec.MaximumLevelBytes)

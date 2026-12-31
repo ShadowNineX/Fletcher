@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Physical ROM for linuxdoom-1.10/m_random.c's 256-byte rndtable.
+
+package main
+
+import "play"
+
+const NativeRandomBanks = 64
+const NativeRandomRows = 4
+const NativeRandomDataBits = 8
+const NativeRandomColumns = NativeRandomDataBits + 1
+const NativeRandomLeft = -2100
+const NativeRandomTop = -600
+const NativeRandomBankStride = 2 * NativeRandomColumns + 4
+
+// A row's static Arrow choices encode one rndtable byte. The bridge below
+// sends a pulse through each row and reads its eight physical result lanes.
+macro DoomRandomRomRow(bank int, bankX int, row int) {
+    place blueLSplitter at (bankX - 1, NativeRandomTop + 2 * row) facing down flipped
+    for bit := range NativeRandomColumns {
+        if bit == NativeRandomDataBits {
+            place blueLSplitter at (bankX + 2 * bit, NativeRandomTop + 2 * row) facing right flipped
+        } else {
+            if int(play.RandomTable[bank * NativeRandomRows + row]) & (1 << bit) != 0 {
+                place blueLSplitter at (bankX + 2 * bit, NativeRandomTop + 2 * row) facing right flipped
+            } else { place blueArrow at (bankX + 2 * bit, NativeRandomTop + 2 * row) facing right }
+        }
+        if row > 0 { place blueArrow at (bankX + 2 * bit, NativeRandomTop + 2 * row - 1) facing up }
+    }
+}
+
+macro DoomRandomRomBank(bank int) {
+    place arrow at (NativeRandomLeft + bank * NativeRandomBankStride - 2, NativeRandomTop) facing right
+    for row := range NativeRandomRows { expand DoomRandomRomRow(bank, NativeRandomLeft + bank * NativeRandomBankStride, row) }
+    for bit := range NativeRandomColumns {
+        for step := range NativeRandomDataBits - bit {
+            place blueArrow at (NativeRandomLeft + bank * NativeRandomBankStride + 2 * bit, NativeRandomTop - 1 - 2 * step) facing up
+        }
+        place arrow at (NativeRandomLeft + bank * NativeRandomBankStride + 2 * bit,
+            NativeRandomTop - 1 - 2 * (NativeRandomDataBits - bit)) facing up
+    }
+}
+
+macro DoomRandomBoard() {
+    for bank := range NativeRandomBanks { expand DoomRandomRomBank(bank) }
+    place scriptBlock with { code = randomTableBridge }
+}
+
+// The physical rows are read only during warm-up. A synchronous read would
+// add host-tic latency and cannot preserve same-logical-tic P_Random draws.
+const randomTableBridge = "const bytes = Array(256).fill(0);\n" +
+    "const left = -2100, top = -600, banks = 64, rows = 4, stride = 22, firstRead = 11;\n" +
+    "let start, previous, row = 0, done = false;\n" +
+    "always(() => {\n" +
+    "    if (done) return;\n" +
+    "    const tick = world.getTick();\n" +
+    "    if (start === undefined) start = tick;\n" +
+    "    else if (tick !== previous + 1) { start = tick + firstRead + 2 * rows; row = 0; }\n" +
+    "    previous = tick;\n" +
+    "    if (tick === start) for (let bank = 0; bank < banks; bank++) world.setSignal(left - 2 + bank * stride, top, 1);\n" +
+    "    const elapsed = tick - start - firstRead;\n" +
+    "    if (elapsed < 0 || (elapsed & 1) !== 0) return;\n" +
+    "    for (let bank = 0; bank < banks; bank++) {\n" +
+    "        const index = bank * rows + row, bankX = left + bank * stride;\n" +
+    "        if (world.getSignal(bankX + 16, top - 1) <= 0) { log('Doom native random ROM valid pulse missing', bank, row); done = true; return; }\n" +
+    "        let value = 0;\n" +
+    "        for (let bit = 0; bit < 8; bit++) if (world.getSignal(bankX + 2 * bit, top - 17 + 2 * bit) > 0) value |= 1 << bit;\n" +
+    "        bytes[index] = value;\n" +
+    "    }\n" +
+    "    if (++row !== rows) return;\n" +
+    "    globalState.doomRandomTable = { tick, bytes };\n" +
+    "    log('Doom native random table ready', tick, bytes.length);\n" +
+    "    done = true;\n" +
+    "});"
